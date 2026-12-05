@@ -21,6 +21,7 @@
 
 #include <led/LedManager.h>
 #include <led/RgbVerificationManager.h>
+#include <util/MillisTimer.h>
 
 namespace {
 
@@ -39,18 +40,28 @@ RgbVerificationManager g_rgbVerification;
 // ── State ─────────────────────────────────────────────────────────────────────
 
 uint32_t g_telemetryIntervalMs  = AppConfig::kTelemetryIntervalMs;
-uint32_t g_nextTelemetryAt      = 0;
-uint32_t g_nextStatusHeartbeatAt = 0;
-uint32_t g_nextNtpSyncAttemptAt = 0;
-uint32_t g_nextWifiReconnectAt  = 0;
+// Periodic tasks track when they last ran (`millis() - last >= interval`), which
+// stays correct across the ~49.7-day millis() wrap and long MQTT outages.
+uint32_t g_lastTelemetryAt       = 0;
+uint32_t g_lastStatusHeartbeatAt = 0;
+uint32_t g_lastWifiReconnectAt   = 0;
+bool     g_wifiReconnectPending  = false;  // non-blocking reconnect in progress
+bool     g_ntpSyncLogged         = false;
 
 // Saved UI hooks (filled by the calling main.cpp)
 AppUiHooks g_hooks;
 
-// cmdId deduplication — circular buffer of recently handled command IDs
+// cmdId deduplication — circular buffer of recently handled commands. The
+// ack status / error code sent for each is remembered so a redelivered
+// duplicate gets the same answer (not a blanket "ok" for a rejected command).
+struct SeenCmd {
+  String id;
+  String status;     // empty until the first ack for this cmdId is sent
+  String errorCode;
+};
 constexpr size_t kCmdIdCacheSize = 8;
-String g_recentCmdIds[kCmdIdCacheSize];
-size_t g_cmdIdCacheHead = 0;
+SeenCmd g_recentCmds[kCmdIdCacheSize];
+size_t  g_cmdIdCacheHead = 0;
 
 // ── Logging ───────────────────────────────────────────────────────────────────
 
@@ -79,16 +90,25 @@ void bootLog(uint32_t& step, const String& message) {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-static bool isCmdIdSeen(const String& id) {
+static SeenCmd* findSeenCmd(const String& id) {
   for (size_t i = 0; i < kCmdIdCacheSize; ++i) {
-    if (g_recentCmdIds[i] == id) return true;
+    if (g_recentCmds[i].id == id) return &g_recentCmds[i];
   }
-  return false;
+  return nullptr;
 }
 
 static void markCmdIdSeen(const String& id) {
-  g_recentCmdIds[g_cmdIdCacheHead] = id;
+  g_recentCmds[g_cmdIdCacheHead] = SeenCmd{id, String(), String()};
   g_cmdIdCacheHead = (g_cmdIdCacheHead + 1) % kCmdIdCacheSize;
+}
+
+// Serialises a result object for publishCommandAck(). Using ArduinoJson
+// instead of snprintf keeps free-form strings (timezone, sessionId) escaped
+// and never truncates the JSON mid-string.
+static String toJson(const JsonDocument& doc) {
+  String out;
+  serializeJson(doc, out);
+  return out;
 }
 
 String generateUuidV4() {
@@ -257,6 +277,15 @@ bool publishStatus(const char* state, const char* reason) {
 bool publishCommandAck(const String& cmdId, const char* status,
                        const char* errorCode, const char* errorMessage,
                        const char* resultJson) {
+  // Remember the answer before the connectivity check, so a redelivery after
+  // a lost ack still gets the original status.
+  if (SeenCmd* seen = findSeenCmd(cmdId)) {
+    if (seen->status.isEmpty()) {
+      seen->status    = status ? status : "";
+      seen->errorCode = errorCode ? errorCode : "";
+    }
+  }
+
   if (!g_mqtt.isConnected()) {
     return false;
   }
@@ -402,9 +431,14 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
     return;
   }
 
-  if (isCmdIdSeen(cmdId)) {
-    logf("CMD duplicate ignored, re-acking (cmdId=%s)", cmdId.c_str());
-    publishCommandAck(cmdId, "ok");
+  if (const SeenCmd* seen = findSeenCmd(cmdId)) {
+    // Copy first: publishCommandAck looks the entry up again.
+    String status    = seen->status.isEmpty() ? String("ok") : seen->status;
+    String errorCode = seen->errorCode;
+    logf("CMD duplicate ignored, re-acking %s (cmdId=%s)", status.c_str(), cmdId.c_str());
+    publishCommandAck(cmdId, status.c_str(),
+                      errorCode.isEmpty() ? nullptr : errorCode.c_str(),
+                      errorCode.isEmpty() ? nullptr : "Duplicate of an already handled command");
     return;
   }
   markCmdIdSeen(cmdId);
@@ -445,10 +479,12 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
     }
 
     uint32_t requestedInterval = cmd["params"]["telemetryIntervalMs"] | g_telemetryIntervalMs;
-    g_telemetryIntervalMs = max(requestedInterval, AppConfig::kMinTelemetryIntervalMs);
+    g_telemetryIntervalMs = constrain(requestedInterval,
+                                      AppConfig::kMinTelemetryIntervalMs,
+                                      AppConfig::kMaxTelemetryIntervalMs);
     g_runtimeCfg.telemetryIntervalMs = g_telemetryIntervalMs;
     g_configStore.setTelemetryInterval(g_telemetryIntervalMs);
-    g_nextTelemetryAt = millis() + g_telemetryIntervalMs;
+    g_lastTelemetryAt = millis();
     g_probes.setSampleIntervalMs(g_telemetryIntervalMs);
     if (soilDryMv != g_runtimeCfg.soilDryMv || soilWetMv != g_runtimeCfg.soilWetMv) {
       applySoilCalibration(soilDryMv, soilWetMv, true);
@@ -514,10 +550,10 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
       return;
     }
     g_configStore.setTimezone(posixTz);
-    char resultJson[128];
-    snprintf(resultJson, sizeof(resultJson),
-             "{\"appliedTz\":\"%s\",\"clockMode\":\"local\"}", posixTz.c_str());
-    publishCommandAck(cmdId, "ok", nullptr, nullptr, resultJson);
+    JsonDocument result;
+    result["appliedTz"] = posixTz;
+    result["clockMode"] = "local";
+    publishCommandAck(cmdId, "ok", nullptr, nullptr, toJson(result).c_str());
     return;
   }
 
@@ -618,11 +654,10 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
       if (g_hooks.onRgbVerifyStart) {
         g_hooks.onRgbVerifyStart(sessionId, confirmWindowMs, millis());
       }
-      char resultJson[192];
-      snprintf(resultJson, sizeof(resultJson),
-               "{\"sessionId\":\"%s\",\"state\":\"pending_verification\"}",
-               sessionId.c_str());
-      publishCommandAck(cmdId, "ok", nullptr, nullptr, resultJson);
+      JsonDocument result;
+      result["sessionId"] = sessionId;
+      result["state"]     = "pending_verification";
+      publishCommandAck(cmdId, "ok", nullptr, nullptr, toJson(result).c_str());
     } else {
       if (ackError == "led_driver_unavailable") {
         publishCommandAck(cmdId, "rejected", "led_driver_unavailable", "LED driver unavailable");
@@ -651,12 +686,11 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
     } else {
       g_rgbVerification.onReject();
     }
-    char resultJson[192];
-    snprintf(resultJson, sizeof(resultJson),
-             "{\"sessionId\":\"%s\",\"state\":\"resolved\",\"action\":\"%s\"}",
-             activeSession.c_str(),
-             type == "confirm-rgb-verification" ? "confirm" : "reject");
-    publishCommandAck(cmdId, "ok", nullptr, nullptr, resultJson);
+    JsonDocument result;
+    result["sessionId"] = activeSession;
+    result["state"]     = "resolved";
+    result["action"]    = type == "confirm-rgb-verification" ? "confirm" : "reject";
+    publishCommandAck(cmdId, "ok", nullptr, nullptr, toJson(result).c_str());
     return;
   }
 
@@ -913,10 +947,13 @@ void appBegin(const AppUiHooks& hooks) {
   logf("WiFi connection result: %s", wifiOk ? "SUCCESS" : "FAILED");
   bootLog(bootStep, String("WiFi phase completed: ") + (wifiOk ? "SUCCESS" : "FAILED"));
 
+  // Start SNTP unconditionally: it syncs in the background as soon as the
+  // network comes up, so a device booted while the router was down still
+  // gets a valid clock later. Only wait for it when WiFi is already up.
+  g_timeSync.begin();
   if (wifiOk) {
     bootLog(bootStep, "Starting NTP sync phase");
     logLine("--- NTP SYNC PHASE ---");
-    g_timeSync.begin();
     bool ntpOk = g_timeSync.sync(AppConfig::kNtpSyncTimeoutMs);
     if (ntpOk) logf("NTP: SUCCESS! ts=%llu", g_timeSync.unixEpochMs());
     else logf("NTP: TIMEOUT, ts=%llu", g_timeSync.unixEpochMs());
@@ -950,7 +987,7 @@ void appBegin(const AppUiHooks& hooks) {
       logf("MQTT: subscribe %s => %s", g_identity.cmdTopic().c_str(), subOk ? "ok" : "fail");
       restorePersistedLightIfValid();
       publishStatus("online");
-      g_nextStatusHeartbeatAt = millis() + AppConfig::kStatusHeartbeatMs;
+      g_lastStatusHeartbeatAt = millis();
     }
   });
   bootLog(bootStep, "MQTT client configured");
@@ -965,8 +1002,8 @@ void appBegin(const AppUiHooks& hooks) {
   }
 
   bootLog(bootStep, "Scheduling periodic tasks");
-  g_nextTelemetryAt = millis() + g_telemetryIntervalMs;
-  g_nextStatusHeartbeatAt = millis() + AppConfig::kStatusHeartbeatMs;
+  g_lastTelemetryAt       = millis();
+  g_lastStatusHeartbeatAt = millis();
   bootLog(bootStep, "Periodic tasks scheduled");
 
   // RGB Verification: wire up result callback
@@ -1035,34 +1072,47 @@ void appUpdate() {
   }
 
 
-  if (!g_wifi.isConnected() && !g_runtimeCfg.wifiSsid.isEmpty() && millis() >= g_nextWifiReconnectAt) {
-    logLine("--- LOOP: WiFi disconnected, attempting reconnect ---");
-    bool ok = g_wifi.connect(g_runtimeCfg.wifiSsid, g_runtimeCfg.wifiPassword, AppConfig::kWifiConnectTimeoutMs);
-    if (ok) logLine(String("WiFi: reconnected! IP=") + WiFi.localIP().toString());
-    else logf("WiFi: reconnect failed, status=%d [%s]", WiFi.status(), WifiManager::statusToText(WiFi.status()));
-    g_nextWifiReconnectAt = millis() + AppConfig::kWifiReconnectIntervalMs;
+  // WiFi reconnect is non-blocking so the UI and LEDs stay responsive while
+  // offline: start an attempt, then just poll for the result.
+  if (g_wifi.isConnected()) {
+    if (g_wifiReconnectPending) {
+      g_wifiReconnectPending = false;
+      logLine(String("WiFi: reconnected! IP=") + WiFi.localIP().toString());
+    }
+  } else if (!g_runtimeCfg.wifiSsid.isEmpty() &&
+             (millis() - g_lastWifiReconnectAt) >= AppConfig::kWifiReconnectIntervalMs) {
+    if (g_wifiReconnectPending) {
+      logf("WiFi: reconnect not yet successful, status=%d [%s]",
+           WiFi.status(), WifiManager::statusToText(WiFi.status()));
+    }
+    logLine("--- LOOP: WiFi disconnected, starting reconnect attempt ---");
+    g_wifi.startConnect(g_runtimeCfg.wifiSsid, g_runtimeCfg.wifiPassword);
+    g_wifiReconnectPending = true;
+    g_lastWifiReconnectAt  = millis();
   }
 
-  if (!g_timeSync.isSynced() && millis() >= g_nextNtpSyncAttemptAt) {
-    logLine("--- LOOP: Clock not synced, attempting NTP sync ---");
-    bool ok = g_timeSync.sync(AppConfig::kNtpSyncTimeoutMs);
-    logf("NTP re-sync: %s", ok ? "ok" : "failed");
-    g_nextNtpSyncAttemptAt = millis() + 60000;
+  // SNTP runs in the background (started in appBegin even when WiFi was down
+  // at boot); just report when the clock first becomes valid.
+  if (!g_ntpSyncLogged && g_timeSync.isSynced()) {
+    g_ntpSyncLogged = true;
+    logf("NTP: clock synced, ts=%llu", g_timeSync.unixEpochMs());
   }
 
   g_mqtt.loop();
 
   g_probes.service();
 
-  if (g_mqtt.isConnected() && millis() >= g_nextStatusHeartbeatAt) {
+  if (g_mqtt.isConnected() &&
+      (millis() - g_lastStatusHeartbeatAt) >= AppConfig::kStatusHeartbeatMs) {
     publishStatus("online");
-    g_nextStatusHeartbeatAt = millis() + AppConfig::kStatusHeartbeatMs;
+    g_lastStatusHeartbeatAt = millis();
   }
 
-  if (g_mqtt.isConnected() && millis() >= g_nextTelemetryAt) {
+  if (g_mqtt.isConnected() &&
+      (millis() - g_lastTelemetryAt) >= g_telemetryIntervalMs) {
     logLine("--- LOOP: Publishing telemetry ---");
     publishTelemetry();
-    g_nextTelemetryAt = millis() + g_telemetryIntervalMs;
+    g_lastTelemetryAt = millis();
   }
 
   g_ledMgr.service(g_mqtt.isConnected());

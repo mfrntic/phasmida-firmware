@@ -1,4 +1,5 @@
 #include <net/MqttClient.h>
+#include <util/MillisTimer.h>
 #include <app_config.h>
 #include <WiFi.h>
 
@@ -98,7 +99,7 @@ void MqttClient::loop() {
     _client.loop();
     return;
   }
-  if (millis() >= _nextReconnectAt) {
+  if (millisReached(millis(), _nextReconnectAt)) {
     connect();
   }
 }

@@ -1,4 +1,5 @@
 #include <led/LedManager.h>
+#include <util/MillisTimer.h>
 
 void LedManager::begin() {
   // Drive strip data pin LOW before FastLED registration.
@@ -39,9 +40,9 @@ void LedManager::service(bool cloudConnected) {
   }
 
   // ── bottom strip: expiry + blink ──────────────────────────────────────────
-  if (_hasExpiry && millis() >= _expiresAt) {
+  if (_hasExpiry && (millis() - _expiryStartMs) >= _expiryDurationMs) {
     setOff();
-  } else if (_mode == Mode::Blink && millis() >= _nextToggleAt) {
+  } else if (_mode == Mode::Blink && millisReached(millis(), _nextToggleAt)) {
     _blinkOn = !_blinkOn;
     _applyToAll(_blinkOn ? _color : CRGB::Black);
     _nextToggleAt = millis() + kBlinkPeriodMs;
@@ -66,7 +67,8 @@ void LedManager::service(bool cloudConnected) {
 void LedManager::applyCommand(const char* mode, const char* colorStr, uint32_t durationMs) {
   _color     = parseColor(colorStr);
   _hasExpiry = durationMs > 0;
-  _expiresAt = _hasExpiry ? millis() + durationMs : 0;
+  _expiryStartMs    = millis();
+  _expiryDurationMs = durationMs;
 
   if (strcmp(mode, "solid") == 0) {
     _mode = Mode::Solid;

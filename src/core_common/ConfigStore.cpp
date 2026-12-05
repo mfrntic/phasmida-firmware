@@ -50,7 +50,9 @@ RuntimeConfig ConfigStore::load() {
   if (cfg.mqttHost.isEmpty())     cfg.mqttHost     = AppConfig::kDefaultMqttHost;
   if (cfg.mqttPort == 0)          cfg.mqttPort     = AppConfig::kMqttDefaultPort;
 
-  cfg.telemetryIntervalMs = max(cfg.telemetryIntervalMs, AppConfig::kMinTelemetryIntervalMs);
+  cfg.telemetryIntervalMs = constrain(cfg.telemetryIntervalMs,
+                                      AppConfig::kMinTelemetryIntervalMs,
+                                      AppConfig::kMaxTelemetryIntervalMs);
 
   // Never hand out an unusable pair (e.g. partially written NVS).
   if (!isValidSoilCalibration(cfg.soilDryMv, cfg.soilWetMv, AppConfig::kSoilMoistureMaxMv)) {

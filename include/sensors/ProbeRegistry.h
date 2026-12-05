@@ -50,7 +50,7 @@ class ProbeRegistry {
 
   // Force a sampling pass right now, bypassing the throttle. Useful during
   // boot warm-up to let slow probes (e.g. BSEC) populate screens ASAP.
-  void forceSampleNow() { _nextSampleAt = 0; service(); }
+  void forceSampleNow() { _nextSampleAt = millis(); service(); }
 
   // Steady-state sampling cadence. Callers pass the telemetry interval so a
   // publish never re-sends a stale reading; the value is clamped to

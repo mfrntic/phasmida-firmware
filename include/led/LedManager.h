@@ -71,7 +71,8 @@ private:
   enum class Mode { Off, Solid, Blink };
   Mode     _mode         = Mode::Off;
   CRGB     _color        = CRGB::Black;
-  uint32_t _expiresAt    = 0;
+  uint32_t _expiryStartMs    = 0;  // set-led durationMs window (elapsed-based, wrap-safe)
+  uint32_t _expiryDurationMs = 0;
   bool     _hasExpiry    = false;
   uint32_t _nextToggleAt = 0;
   bool     _blinkOn      = false;

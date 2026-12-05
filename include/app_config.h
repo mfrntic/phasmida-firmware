@@ -11,6 +11,7 @@ namespace AppConfig {
 
 constexpr uint32_t kTelemetryIntervalMs = 30000;
 constexpr uint32_t kMinTelemetryIntervalMs = 5000;
+constexpr uint32_t kMaxTelemetryIntervalMs = 24UL * 60UL * 60UL * 1000UL;  // 24 h
 constexpr uint32_t kMqttReconnectBaseDelayMs = 1000;
 constexpr uint32_t kMqttAuthFailureInitialDelayMs = 30000;
 constexpr uint32_t kMqttReconnectMaxDelayMs = 60000;
