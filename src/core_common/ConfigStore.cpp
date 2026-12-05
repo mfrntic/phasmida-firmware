@@ -191,3 +191,15 @@ HeaterConfig ConfigStore::loadHeaterConfig() {
   if (!isValidHeaterConfig(cfg, error)) return defaults;
   return cfg;
 }
+
+void ConfigStore::saveAccessoryPortUse(AccessoryPortUse use) {
+  if (!_open) return;
+  _prefs.putUChar(AppConfig::kNvsAccessoryPortUse, static_cast<uint8_t>(use));
+}
+
+AccessoryPortUse ConfigStore::loadAccessoryPortUse() {
+  if (!_open) return AccessoryPortUse::None;
+  uint8_t v = _prefs.getUChar(AppConfig::kNvsAccessoryPortUse, 0);
+  return v <= static_cast<uint8_t>(AccessoryPortUse::Relay)
+           ? static_cast<AccessoryPortUse>(v) : AccessoryPortUse::None;
+}

@@ -5,9 +5,40 @@ The device switches a heater (e.g. a heat mat) through a relay
 thermostat runs on the device, so heating keeps working without a cloud
 connection. The cloud only sets the mode and thresholds.
 
-Supported on: `atoms3_lite` (relay signal on header **G6**).
-`core_s3` has no relay pin assigned yet and rejects the command with
-`heater_not_supported`.
+Supported on:
+
+- `atoms3_lite` — relay signal on header **G6**
+- `core_s3` — relay on **PORT.C** (yellow wire = G17), shared with the RGB
+  chain; see "Accessory port" below.
+
+## Wiring (CoreS3)
+
+Plug the relay unit's Grove cable straight into PORT.C on the M5GO
+bottom, then select "Heater relay" for the accessory port.
+
+## Accessory port (CoreS3)
+
+PORT.C carries either the RGB chain or the heater relay, never both: they use
+the same pin (G17) and neither can be detected electrically. The choice is
+stored in NVS and applied at boot. Default is `none` — a freshly flashed
+CoreS3 drives neither accessory until one is selected.
+
+Select it either on the device (Settings → "Port C: …" — tap to cycle,
+"Apply" saves and reboots) or with the command:
+
+```json
+{ "type": "set-accessory-port", "params": { "use": "relay" } }
+```
+
+`use`: `none` | `rgb` | `relay`. Ack result: `{ "use": "relay", "rebooting": true }`;
+the device reboots when the value changes. Errors: `invalid_use`,
+`not_applicable` (AtomS3 Lite has separate pins and always drives both).
+
+While the port is not set to `rgb`: `set-light`, `force-light-on` and
+`start-rgb-verification` are rejected with `rgb_not_supported` and the LED
+Control screen is hidden. While it is not set to `relay`: `set-heater` is
+rejected with `heater_not_supported`. The status payload reports
+`accessoryPort: { "pin": 17, "use": "…" }`.
 
 ## Wiring (AtomS3 Lite)
 

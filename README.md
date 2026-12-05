@@ -206,7 +206,7 @@ Lighting-specific command docs:
 
 Heater docs:
 
-- `docs/set-heater-command.md` — `set-heater` on-device thermostat (relay on AtomS3 G6), wiring, safety rules
+- `docs/set-heater-command.md` — `set-heater` on-device thermostat, `set-accessory-port` (CoreS3 PORT.C: RGB or relay), wiring, safety rules
 
 Camera command docs:
 

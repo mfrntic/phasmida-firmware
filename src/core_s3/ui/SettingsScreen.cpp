@@ -22,6 +22,7 @@ void SettingsScreen::onEnter() {
   _myIndex      = _mgr.activeIndex();
   _totalScreens = _mgr.screenCount();
   _confirmWifiReset = false;
+  if (_portGetCb) _portPending = _portGetCb();
   draw();
 }
 
@@ -43,8 +44,24 @@ void SettingsScreen::setWifiConfiguredCallback(std::function<bool()> cb) {
   _wifiConfiguredCb = cb;
 }
 
-void SettingsScreen::onVerticalTouch(int32_t /*x*/, int32_t y) {
-  if (y >= kBtnY1 && y <= kBtnY2) {
+void SettingsScreen::setAccessoryPortCallbacks(std::function<AccessoryPortUse()> getCb,
+                                               std::function<void(AccessoryPortUse)> applyCb) {
+  _portGetCb   = getCb;
+  _portApplyCb = applyCb;
+  if (_portGetCb) _portPending = _portGetCb();
+}
+
+void SettingsScreen::onVerticalTouch(int32_t x, int32_t y) {
+  if (_portGetCb && y >= kPortY1 && y <= kPortY2) {
+    _confirmWifiReset = false;
+    if (x >= kPortApplyX) {
+      if (_portPending != _portGetCb() && _portApplyCb) _portApplyCb(_portPending);
+    } else {
+      // none -> rgb -> relay -> none
+      _portPending = static_cast<AccessoryPortUse>((static_cast<uint8_t>(_portPending) + 1) % 3);
+      draw();
+    }
+  } else if (y >= kBtnY1 && y <= kBtnY2) {
     _confirmWifiReset = false;
     _openBootLog();
   } else if (y >= kWifiBtnY1 && y <= kWifiBtnY2) {
@@ -109,6 +126,26 @@ void SettingsScreen::_render(GFX& gfx, int totalScreens, int myIndex) {
   gfx.print("MAC: ");
   gfx.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
   gfx.println(mac);
+
+  // ---- Accessory port (PORT.C) ----
+  if (_portGetCb) {
+    bool changed = _portPending != _portGetCb();
+    const char* label = _portPending == AccessoryPortUse::Rgb   ? "Port C: RGB strip"
+                      : _portPending == AccessoryPortUse::Relay ? "Port C: Heater relay"
+                                                                : "Port C: Nothing";
+    gfx.fillRoundRect(20, kPortY1, kPortApplyX - 26, kPortY2 - kPortY1, 6, 0x2104U);
+    gfx.drawRoundRect(20, kPortY1, kPortApplyX - 26, kPortY2 - kPortY1, 6, 0x4208U);
+    gfx.setFont(&lgfx::fonts::FreeSans9pt7b);
+    gfx.setTextColor(TFT_WHITE, TFT_BLACK);
+    gfx.setTextDatum(textdatum_t::middle_center);
+    gfx.drawString(label, 20 + (kPortApplyX - 26) / 2, kPortY1 + (kPortY2 - kPortY1) / 2);
+
+    uint16_t applyBg = changed ? 0x0320U /* dark green */ : 0x2104U;
+    gfx.fillRoundRect(kPortApplyX, kPortY1, 300 - kPortApplyX, kPortY2 - kPortY1, 6, applyBg);
+    gfx.drawRoundRect(kPortApplyX, kPortY1, 300 - kPortApplyX, kPortY2 - kPortY1, 6, 0x4208U);
+    gfx.setTextColor(changed ? TFT_WHITE : 0x8410U, TFT_BLACK);
+    gfx.drawString("Apply", kPortApplyX + (300 - kPortApplyX) / 2, kPortY1 + (kPortY2 - kPortY1) / 2);
+  }
 
   // ---- Boot Log button ----
   gfx.fillRoundRect(20, kBtnY1, 280, kBtnY2 - kBtnY1, 8, 0x2104U /* very dark grey */);

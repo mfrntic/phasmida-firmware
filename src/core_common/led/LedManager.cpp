@@ -1,18 +1,25 @@
 #include <led/LedManager.h>
 #include <util/MillisTimer.h>
 
-void LedManager::begin() {
+void LedManager::begin(bool rgbUnitEnabled) {
+  _rgbUnitEnabled = rgbUnitEnabled;
   // Drive strip data pin LOW before FastLED registration.
   // On ESP32-S3 the pin floats HIGH during boot which causes WS2812B
   // first-LED green artifact. Force output LOW first.
-  pinMode(AppConfig::kRgbUnitLedPin, OUTPUT);
-  digitalWrite(AppConfig::kRgbUnitLedPin, LOW);
+  // Skipped when the pin belongs to another accessory (heater relay): the
+  // chain is then never registered with FastLED, so writes to it are no-ops.
+  if (_rgbUnitEnabled) {
+    pinMode(AppConfig::kRgbUnitLedPin, OUTPUT);
+    digitalWrite(AppConfig::kRgbUnitLedPin, LOW);
+  }
 
   FastLED.addLeds<WS2812B, AppConfig::kM5Go3BottomLedPin, GRB>(
     _bottomLeds, AppConfig::kM5Go3BottomLedCount);
 
-  FastLED.addLeds<WS2812B, AppConfig::kRgbUnitLedPin, GRB>(
-    _rgbUnitLeds, AppConfig::kRgbUnitLedCount);
+  if (_rgbUnitEnabled) {
+    FastLED.addLeds<WS2812B, AppConfig::kRgbUnitLedPin, GRB>(
+      _rgbUnitLeds, AppConfig::kRgbUnitLedCount);
+  }
 
   FastLED.setBrightness(255);  // no-op; per-LED brightness via nscale8_video in _writeRgbUnit
   setOff();

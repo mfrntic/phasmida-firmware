@@ -22,7 +22,10 @@
 //   g_ledMgr.applySetLight(color, 200, id);          // set-light handler
 class LedManager {
 public:
-  void begin();
+  // rgbUnitEnabled = false: the external chain is never registered with
+  // FastLED (its pin belongs to another accessory) and writes to it are no-ops.
+  void begin(bool rgbUnitEnabled = true);
+  bool rgbUnitEnabled() const { return _rgbUnitEnabled; }
   // cloudConnected: current MQTT connection state; drives the RGB offline watchdog.
   void service(bool cloudConnected);
 
@@ -92,6 +95,7 @@ private:
   uint32_t _lastCloudContactMs = 0;  // last moment MQTT was connected or a light cmd applied
   bool     _watchdogTripped    = false;
 
+  bool _rgbUnitEnabled = true;
   CRGB _rgbUnitLeds[AppConfig::kRgbUnitLedCount];
 
   void _writeRgbUnit(CRGB color, uint8_t brightness);  // scale + fill + show

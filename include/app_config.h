@@ -66,6 +66,7 @@ constexpr const char* kNvsSoilWetMv = "soil_wet_mv";   // uint16_t, per-pot cali
 constexpr const char* kNvsHeaterMode     = "heat_mode";   // uint8_t HeaterMode
 constexpr const char* kNvsHeaterOnBelow  = "heat_on_c";   // float, switch ON below
 constexpr const char* kNvsHeaterOffAbove = "heat_off_c";  // float, switch OFF above
+constexpr const char* kNvsAccessoryPortUse = "port_use";  // uint8_t AccessoryPortUse
 
 // Persisted RGB set-light state (survives reboot)
 constexpr const char* kNvsLightColor      = "light_color";  // uint32_t packed RGB
@@ -108,10 +109,18 @@ constexpr uint8_t  kRgbUnitLedCount     = 60;  // max addressed external chain l
 constexpr uint8_t kSoilMoistureAnalogPin   = 8;   // PORT.B AOUT (Analog Output, white wire) -> G8
 constexpr uint8_t kSoilMoistureDigitalPin  = 9;   // PORT.B DOUT (Digital Output, yellow wire) -> G9
 
-// Heater relay: no free port assigned on CoreS3 yet (PORT.A = I2C,
-// PORT.B = soil, PORT.C = RGB chain). -1 = not supported; set-heater is rejected.
-constexpr int8_t   kHeaterRelayPin      = -1;
+// Heater relay (Mini 3A Relay Unit) on PORT.C: yellow wire = G17, the same
+// pin as the RGB chain. Which one is plugged in is a runtime setting (see
+// kHasAccessoryPort below).
+constexpr int8_t   kHeaterRelayPin      = 17;
 #endif
+
+// When the RGB chain and the heater relay share a pin, only one of them can be
+// driven (FastLED would pull the relay signal LOW on every frame). The user
+// picks the accessory (`set-accessory-port` / CoreS3 Settings); it is stored in
+// NVS (kNvsAccessoryPortUse) and applied at boot. Targets with separate pins
+// drive both and ignore the setting.
+constexpr bool kHasAccessoryPort = kHeaterRelayPin == static_cast<int8_t>(kRgbUnitLedPin);
 
 // Heater thermostat (both targets). The relay (Mini 3A Relay Unit) is
 // active-high: signal HIGH closes COM–NO and powers the heater.
