@@ -167,3 +167,27 @@ bool ConfigStore::isLightLocalOverrideActive() {
   if (!_open) return false;
   return _prefs.getBool(AppConfig::kNvsLightLocalOverride, false);
 }
+
+void ConfigStore::saveHeaterConfig(const HeaterConfig& cfg) {
+  if (!_open) return;
+  _prefs.putUChar(AppConfig::kNvsHeaterMode, static_cast<uint8_t>(cfg.mode));
+  _prefs.putFloat(AppConfig::kNvsHeaterOnBelow, cfg.onBelowC);
+  _prefs.putFloat(AppConfig::kNvsHeaterOffAbove, cfg.offAboveC);
+}
+
+HeaterConfig ConfigStore::loadHeaterConfig() {
+  HeaterConfig defaults;
+  if (!_open || !_prefs.isKey(AppConfig::kNvsHeaterMode)) return defaults;
+
+  HeaterConfig cfg;
+  uint8_t mode  = _prefs.getUChar(AppConfig::kNvsHeaterMode, 0);
+  cfg.mode      = mode <= static_cast<uint8_t>(HeaterMode::Auto)
+                    ? static_cast<HeaterMode>(mode) : HeaterMode::Off;
+  cfg.onBelowC  = _prefs.getFloat(AppConfig::kNvsHeaterOnBelow, defaults.onBelowC);
+  cfg.offAboveC = _prefs.getFloat(AppConfig::kNvsHeaterOffAbove, defaults.offAboveC);
+
+  // Corrupt or out-of-range values: fail safe to the (OFF) defaults.
+  const char* error = nullptr;
+  if (!isValidHeaterConfig(cfg, error)) return defaults;
+  return cfg;
+}

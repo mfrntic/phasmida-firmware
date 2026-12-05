@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <FastLED.h>
 #include <Preferences.h>
+#include <actuators/HeaterController.h>
 
 struct RuntimeConfig {
   String   wifiSsid;
@@ -51,6 +52,10 @@ public:
   PersistedLightState loadLightState();
   void setLightLocalOverride(bool enabled);
   bool isLightLocalOverrideActive();
+
+  // Heater thermostat (set-heater); load falls back to defaults (mode off).
+  void saveHeaterConfig(const HeaterConfig& cfg);
+  HeaterConfig loadHeaterConfig();
 
 private:
   Preferences _prefs;

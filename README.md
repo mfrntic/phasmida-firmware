@@ -204,6 +204,10 @@ Lighting-specific command docs:
 - `docs/set-light-command.md` — `set-light` payload, validation rules, ACK/result shape, status `led` fields
 - `docs/spec-firmware-v1-2-rgb-soft-hotplug.md` — `start-rgb-verification` session flow
 
+Heater docs:
+
+- `docs/set-heater-command.md` — `set-heater` on-device thermostat (relay on AtomS3 G6), wiring, safety rules
+
 Camera command docs:
 
 - `docs/spec-camera-quality-control.md` — `set-camera-quality` payload, validation and ACK contract
