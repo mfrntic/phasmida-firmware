@@ -47,10 +47,6 @@ uint32_t g_nextWifiReconnectAt  = 0;
 // Saved UI hooks (filled by the calling main.cpp)
 AppUiHooks g_hooks;
 
-// Boot log callback (set by headful main via g_hooks.onBootLogLine)
-// logLine routes to this if set, so boot messages reach BootLogScreen.
-std::function<void(const String&)> g_bootLogLineCb;
-
 // cmdId deduplication — circular buffer of recently handled command IDs
 constexpr size_t kCmdIdCacheSize = 8;
 String g_recentCmdIds[kCmdIdCacheSize];
@@ -203,6 +199,7 @@ bool publishEvent(const char* type, const char* severity, const char* message,
   doc["apiVersion"] = AppConfig::kApiVersion;
   doc["msgId"]      = generateUuidV4();
   doc["macaddress"] = g_identity.macDisplay();
+  doc["deviceType"] = AppConfig::kDeviceType;
   doc["ts"]         = g_timeSync.unixEpochMs();
   doc["type"]       = type;
   doc["severity"]   = severity;
@@ -227,6 +224,7 @@ bool publishStatus(const char* state, const char* reason) {
   }
 
   JsonDocument doc;
+  doc["deviceType"] = AppConfig::kDeviceType;
   doc["state"] = state;
   doc["ts"] = g_timeSync.unixEpochMs();
 
@@ -267,6 +265,7 @@ bool publishCommandAck(const String& cmdId, const char* status,
   ack["cmdId"] = cmdId;
   ack["status"] = status;
   ack["ts"] = g_timeSync.unixEpochMs();
+  ack["deviceType"] = AppConfig::kDeviceType;
 
   if (errorCode != nullptr || errorMessage != nullptr) {
     JsonObject err = ack["error"].to<JsonObject>();
@@ -303,6 +302,7 @@ static bool publishRgbVerificationResult(
   JsonDocument doc;
   doc["msgId"]     = generateUuidV4();
   doc["ts"]        = g_timeSync.unixEpochMs();
+  doc["deviceType"] = AppConfig::kDeviceType;
   doc["type"]      = "rgb-verification-result";
   doc["sessionId"] = sessionId;
   doc["result"]    = result;
@@ -343,11 +343,36 @@ void applySoilCalibration(uint16_t dryMv, uint16_t wetMv, bool persist) {
   }
   g_runtimeCfg.soilDryMv = dryMv;
   g_runtimeCfg.soilWetMv = wetMv;
+  if (g_hooks.onSoilCalibrationChanged) {
+    g_hooks.onSoilCalibrationChanged(dryMv, wetMv);
+  }
   if (persist) {
     g_configStore.setSoilCalibration(dryMv, wetMv);
   }
   logf("Soil calibration: dry=%u mV -> 0 %%, wet=%u mV -> 100 %%",
        static_cast<unsigned>(dryMv), static_cast<unsigned>(wetMv));
+}
+
+// Capture the live AOUT level as the wet or dry point. Shared by the
+// `calibrate-soil` MQTT command and on-device UI (SET DRY / SET WET buttons).
+// On rejection `error` names the reason (static string) and nothing changes.
+bool captureSoilCalibrationPoint(bool wet, uint16_t& capturedMv, const char*& error) {
+  bool present = false;
+  SoilMoistureProbe* soil = findSoilProbe(&present);
+  if (!soil || !present) {
+    error = "probe_not_present";
+    return false;
+  }
+  capturedMv     = soil->readMilliVolts();
+  uint16_t dryMv = wet ? soil->dryMv() : capturedMv;
+  uint16_t wetMv = wet ? capturedMv : soil->wetMv();
+  if (!isValidSoilCalibration(dryMv, wetMv, AppConfig::kSoilMoistureMaxMv)) {
+    error = "invalid_soil_calibration";
+    return false;
+  }
+  applySoilCalibration(dryMv, wetMv, true);
+  error = nullptr;
+  return true;
 }
 
 // ── MQTT command handler ───────────────────────────────────────────────────────
@@ -447,23 +472,21 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
       g_configStore.clearSoilCalibration();
       applySoilCalibration(AppConfig::kSoilMoistureDryMv, AppConfig::kSoilMoistureWetMv, false);
     } else if (point == "dry" || point == "wet") {
-      bool present = false;
-      SoilMoistureProbe* soil = findSoilProbe(&present);
-      if (!soil || !present) {
-        publishCommandAck(cmdId, "rejected", "probe_not_present", "Soil probe is not connected");
-        return;
-      }
-      uint16_t mv    = soil->readMilliVolts();
-      uint16_t dryMv = (point == "dry") ? mv : soil->dryMv();
-      uint16_t wetMv = (point == "wet") ? mv : soil->wetMv();
-      if (!isValidSoilCalibration(dryMv, wetMv, AppConfig::kSoilMoistureMaxMv)) {
+      uint16_t mv = 0;
+      const char* error = nullptr;
+      if (!captureSoilCalibrationPoint(point == "wet", mv, error)) {
         char msg[96];
-        snprintf(msg, sizeof(msg), "Captured %u mV would put the wet point at/above the dry point (%u/%u)",
-                 static_cast<unsigned>(mv), static_cast<unsigned>(dryMv), static_cast<unsigned>(wetMv));
-        publishCommandAck(cmdId, "rejected", "invalid_soil_calibration", msg);
+        if (strcmp(error, "probe_not_present") == 0) {
+          strlcpy(msg, "Soil probe is not connected", sizeof(msg));
+        } else {
+          snprintf(msg, sizeof(msg), "Captured %u mV would put the wet point at/above the dry point (dry %u / wet %u)",
+                   static_cast<unsigned>(mv),
+                   static_cast<unsigned>(g_runtimeCfg.soilDryMv),
+                   static_cast<unsigned>(g_runtimeCfg.soilWetMv));
+        }
+        publishCommandAck(cmdId, "rejected", error, msg);
         return;
       }
-      applySoilCalibration(dryMv, wetMv, true);
     } else {
       publishCommandAck(cmdId, "rejected", "invalid_point", "params.point must be \"dry\", \"wet\" or \"reset\"");
       return;
@@ -664,6 +687,7 @@ static size_t publishProbe(ISensorProbe* probe, const SensorReading& r, uint64_t
   doc["apiVersion"]  = AppConfig::kApiVersion;
   doc["msgId"]       = generateUuidV4();
   doc["macaddress"]  = g_identity.macDisplay();
+  doc["deviceType"]  = AppConfig::kDeviceType;
   doc["sensorType"]  = probe->telemetryType();
   doc["probe"]       = probe->name();
   doc["timestampMs"] = tsMs;
@@ -768,6 +792,7 @@ void appBegin(const AppUiHooks& hooks) {
   }
   delay(120);
   Serial.println("[app_core] serial ready");
+  randomSeed(esp_random());  // MQTT reconnect jitter uses random()
 
   // Init LED manager immediately so strip data pin is driven LOW before WiFi.
   // Prevents WS2812B first-LED green artifact from floating GPIO during boot.
@@ -841,6 +866,7 @@ void appBegin(const AppUiHooks& hooks) {
   }
 
   bootLog(bootStep, "Detecting + initializing probes");
+  g_probes.onPresenceChange(onProbePresenceChange);
   g_probes.setSampleIntervalMs(g_telemetryIntervalMs);
   g_probes.begin();
   for (size_t i = 0; i < g_probes.probeCount(); ++i) {
@@ -865,7 +891,7 @@ void appBegin(const AppUiHooks& hooks) {
 
     // Saved network unreachable (device moved, router changed) — headless boards
     // have no other way back into provisioning, so offer the portal for a while.
-    if (!wifiOk && AppConfig::kEnableWifiProvisioning) {
+    if (!wifiOk && AppConfig::kEnableWifiProvisioning && g_hooks.wifiFallbackPortal) {
       String apName = provisioningApName();
       logf("WiFi: opening fallback provisioning AP '%s' for %lus",
            apName.c_str(), static_cast<unsigned long>(AppConfig::kProvisioningFallbackPortalSec));
@@ -911,7 +937,7 @@ void appBegin(const AppUiHooks& hooks) {
     mc.password          = AppConfig::kCoreDeviceApiKey;
     logf("MQTT auth diag: username='%s' key_len=%u", mc.username.c_str(), static_cast<unsigned>(mc.password.length()));
     mc.statusTopicForLwt = g_identity.statusTopic();
-    mc.willPayload       = "{\"state\":\"offline\",\"ts\":0,\"reason\":\"unexpected\"}";
+    mc.willPayload       = String("{\"state\":\"offline\",\"ts\":0,\"reason\":\"unexpected\",\"deviceType\":\"") + AppConfig::kDeviceType + "\"}";
     mc.keepAliveSec      = AppConfig::kMqttKeepAliveSec;
     mc.bufferSize        = 1024;
     g_mqtt.begin(mc);
@@ -982,6 +1008,17 @@ ConfigStore& appGetConfigStore() {
   return g_configStore;
 }
 
+void appRequestWifiReset(const char* source) {
+  logf("WiFi reset requested (%s); rebooting into provisioning", source ? source : "?");
+  g_configStore.clearWifi();
+  delay(100);
+  ESP.restart();
+}
+
+bool appCaptureSoilCalibrationPoint(bool wet, uint16_t& capturedMv, const char*& error) {
+  return captureSoilCalibrationPoint(wet, capturedMv, error);
+}
+
 void appOnRgbVerifyConfirm() {
   g_rgbVerification.onConfirm();
 }
@@ -997,12 +1034,6 @@ void appUpdate() {
     g_hooks.onLoop();
   }
 
-  if (AppConfig::kEnableWifiProvisioning && M5.BtnA.pressedFor(AppConfig::kWifiResetButtonHoldMs)) {
-    logLine("WiFi reset requested via long button press; rebooting into provisioning");
-    g_configStore.clearWifi();
-    delay(100);
-    ESP.restart();
-  }
 
   if (!g_wifi.isConnected() && !g_runtimeCfg.wifiSsid.isEmpty() && millis() >= g_nextWifiReconnectAt) {
     logLine("--- LOOP: WiFi disconnected, attempting reconnect ---");

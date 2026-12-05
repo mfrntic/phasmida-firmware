@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <app_config.h>
 
 #include <sensors/Env3Probe.h>
 #include <sensors/EnvProProbe.h>
@@ -38,6 +39,11 @@ void setup() {
     g_rgbVerifyPending = false;
   };
   hooks.onLoop = []() {
+    // The only button doubles as the WiFi reset: hold it to re-provision.
+    if (AppConfig::kEnableWifiProvisioning &&
+        M5.BtnA.pressedFor(AppConfig::kWifiResetButtonHoldMs)) {
+      appRequestWifiReset("long button press");
+    }
     if (g_rgbVerifyPending && M5.BtnA.wasClicked()) {
       Serial.println("rgb.verify.user.confirmed.button");
       appOnRgbVerifyConfirm();
