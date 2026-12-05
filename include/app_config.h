@@ -72,12 +72,14 @@ constexpr const char* kNvsLightLocalOverride = "light_lovr"; // bool: local OFF 
 #if defined(PHASMIDA_TARGET_ATOMS3_LITE)
 // ATOM S3 Lite target (headless):
 // - Built-in RGB indicator LED is used as the "bottom" strip replacement.
-// - External RGB chain can be connected on a free GPIO pin.
-// - Soil moisture defaults use exposed GPIO header pins.
+// - The single Grove port (G2 = SDA, G1 = SCL) is the I2C bus for ENV / DLight
+//   units (several via a passive Unit Hub).
+// - External RGB chain and soil moisture use the bottom pin header
+//   (G5/G6/G7/G8/G38/G39), since they cannot share the Grove I2C lines.
 constexpr uint8_t  kM5Go3BottomLedPin   = 35;
 constexpr uint8_t  kM5Go3BottomLedCount = 1;
 
-constexpr uint8_t  kRgbUnitLedPin       = 2;   // PORT.CUSTOM yellow wire → Atom S3 Lite G2
+constexpr uint8_t  kRgbUnitLedPin       = 5;   // header G5 (Grove G2 is I2C SDA)
 constexpr uint8_t  kRgbUnitLedCount     = 60;
 
 constexpr uint8_t kSoilMoistureAnalogPin   = 8;
@@ -119,15 +121,10 @@ constexpr uint16_t kSoilMoistureWetMv  = 1630;
 constexpr uint16_t kSoilMoistureMaxMv  = 3300;  // AOUT rail; upper bound for any calibration point
 
 // I2C bus pins — board specific.
-// CoreS3 PORT.A (Grove): SDA=2, SCL=1.
-// AtomS3 Lite Grove port: SDA=38, SCL=39.
-#if defined(PHASMIDA_TARGET_ATOMS3_LITE)
-constexpr uint8_t kI2cSda  = 38;
-constexpr uint8_t kI2cScl  = 39;
-#else
+// CoreS3 PORT.A and the AtomS3 Lite Grove port use the same pins
+// (M5Unified ex_i2c: SDA=G2, SCL=G1). G38/G39 on AtomS3 is the internal bus.
 constexpr uint8_t kI2cSda  = 2;
 constexpr uint8_t kI2cScl  = 1;
-#endif
 
 constexpr uint32_t kI2cFreq = 400000U;
 
