@@ -1034,7 +1034,10 @@ void appUpdate() {
     g_nextTelemetryAt = millis() + g_telemetryIntervalMs;
   }
 
-  g_ledMgr.service();
+  g_ledMgr.service(g_mqtt.isConnected());
+  if (g_ledMgr.consumeWatchdogTrip()) {
+    logLine("RGB offline watchdog: no cloud connection, RGB unit switched off");
+  }
   g_rgbVerification.service(millis());
 
   delay(10);

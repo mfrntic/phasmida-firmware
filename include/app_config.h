@@ -139,6 +139,14 @@ constexpr uint32_t kRgbVerifyDefaultDurationMs   = 5000;   // default durationMs
 constexpr uint32_t kRgbVerifyDefaultConfirmWindowMs = 15000; // default confirmWindowMs
 constexpr uint32_t kRgbVerifyPatternStepMs       = 500;    // ms per colour step in discovery pattern
 
+// RGB offline watchdog: if the device has had no cloud connection (MQTT) and no
+// light command for this long while the RGB unit is lit, blank the unit. SK6812
+// LEDs latch their last colour indefinitely, so without this a device that lost
+// its connection would keep showing a stale scene colour forever. The cloud
+// re-sends the current scene state within one worker tick after reconnect.
+// 0 disables the watchdog.
+constexpr uint32_t kRgbOfflineWatchdogMs = 15UL * 60UL * 1000UL;
+
 // Terrarium light bands for DLight status (lux)
 constexpr float kTerrariumLuxLowMax = 200.0f;   // < 200 lx  = LOW  (nocna faza, sjena)
 constexpr float kTerrariumLuxMedMax = 2000.0f;  // 200-2000  = MED  (opce osvjetljenje)

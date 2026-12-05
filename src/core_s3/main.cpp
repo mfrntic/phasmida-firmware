@@ -1041,7 +1041,10 @@ void loop() {
   }
 
   // LED service — blink timing and duration expiry
-  g_ledMgr.service();
+  g_ledMgr.service(g_mqtt.isConnected());
+  if (g_ledMgr.consumeWatchdogTrip()) {
+    logLine("RGB offline watchdog: no cloud connection, RGB unit switched off");
+  }
 
   // RGB verification — timeout detection
   g_rgbVerification.service(millis());

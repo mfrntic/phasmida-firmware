@@ -17,13 +17,17 @@
 //
 // Usage:
 //   g_ledMgr.begin();                                // once in setup()
-//   g_ledMgr.service();                              // every loop()
+//   g_ledMgr.service(mqttConnected);                 // every loop()
 //   g_ledMgr.applyCommand("blink", "green", 5000);  // set-led handler
 //   g_ledMgr.applySetLight(color, 200, id);          // set-light handler
 class LedManager {
 public:
   void begin();
-  void service();
+  // cloudConnected: current MQTT connection state; drives the RGB offline watchdog.
+  void service(bool cloudConnected);
+
+  // Returns true once after the offline watchdog has blanked the RGB unit.
+  bool consumeWatchdogTrip();
 
   // ── set-led: M5GO3 bottom WS2812 ──────────────────────────────────────────
   // mode: "off" | "solid" | "blink"
@@ -82,6 +86,10 @@ private:
   CRGB    _toColor           = CRGB::Black;
   uint8_t _targetBrightness  = 0;
   String  _lastSetLightCmdId;
+
+  // ── RGB offline watchdog ──────────────────────────────────────────────────
+  uint32_t _lastCloudContactMs = 0;  // last moment MQTT was connected or a light cmd applied
+  bool     _watchdogTripped    = false;
 
   CRGB _rgbUnitLeds[AppConfig::kRgbUnitLedCount];
 
