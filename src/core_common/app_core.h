@@ -33,6 +33,16 @@ struct AppUiHooks {
 
   // Called when an RGB verification session ends (confirmed / rejected / timeout).
   std::function<void()> onRgbVerifyEnd;
+
+  // Called whenever the soil calibration pair changes (boot load, MQTT, UI).
+  // Parameters: dryMv, wetMv
+  std::function<void(uint16_t, uint16_t)> onSoilCalibrationChanged;
+
+  // When the saved WiFi network is unreachable at boot, open the provisioning
+  // portal for kProvisioningFallbackPortalSec. Headless boards need this as
+  // their only way back into provisioning; targets with an on-screen WiFi
+  // reset can turn it off to avoid blocking boot.
+  bool wifiFallbackPortal = true;
 };
 
 // Register sensor probes before calling appBegin().
@@ -49,6 +59,15 @@ class LedManager&    appGetLedManager();
 // Returns a reference to the ConfigStore instance owned by app_core.
 class ConfigStore&   appGetConfigStore();
 
-// Called by headful RgbVerificationScreen confirm/reject buttons.
+// Clears saved WiFi credentials and reboots into provisioning mode.
+// `source` is only used for logging (e.g. "button", "settings screen").
+void appRequestWifiReset(const char* source);
+
+// Captures the live soil AOUT level as the wet (true) or dry (false) point,
+// exactly like the `calibrate-soil` MQTT command. On rejection `error` names
+// the reason ("probe_not_present" / "invalid_soil_calibration").
+bool appCaptureSoilCalibrationPoint(bool wet, uint16_t& capturedMv, const char*& error);
+
+// Called by UI / button handlers to resolve a pending RGB verification.
 void appOnRgbVerifyConfirm();
 void appOnRgbVerifyReject();

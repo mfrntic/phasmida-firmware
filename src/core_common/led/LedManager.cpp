@@ -1,4 +1,5 @@
 #include <led/LedManager.h>
+#include <util/MillisTimer.h>
 
 void LedManager::begin() {
   // Drive strip data pin LOW before FastLED registration.
@@ -22,11 +23,26 @@ void LedManager::begin() {
   FastLED.show();
 }
 
-void LedManager::service() {
+void LedManager::service(bool cloudConnected) {
+  // ── RGB offline watchdog ──────────────────────────────────────────────────
+  // While connected the cloud owns the light (scene ticks / manual commands).
+  // Once the connection is gone for kRgbOfflineWatchdogMs, blank the unit
+  // instead of latching a stale colour indefinitely.
+  const uint32_t now = millis();
+  if (cloudConnected) {
+    _lastCloudContactMs = now;
+  } else if (AppConfig::kRgbOfflineWatchdogMs > 0 &&
+             _lightOn &&
+             !_verificationActive &&
+             (now - _lastCloudContactMs) >= AppConfig::kRgbOfflineWatchdogMs) {
+    setRgbUnitOff();
+    _watchdogTripped = true;
+  }
+
   // ── bottom strip: expiry + blink ──────────────────────────────────────────
-  if (_hasExpiry && millis() >= _expiresAt) {
+  if (_hasExpiry && (millis() - _expiryStartMs) >= _expiryDurationMs) {
     setOff();
-  } else if (_mode == Mode::Blink && millis() >= _nextToggleAt) {
+  } else if (_mode == Mode::Blink && millisReached(millis(), _nextToggleAt)) {
     _blinkOn = !_blinkOn;
     _applyToAll(_blinkOn ? _color : CRGB::Black);
     _nextToggleAt = millis() + kBlinkPeriodMs;
@@ -51,7 +67,8 @@ void LedManager::service() {
 void LedManager::applyCommand(const char* mode, const char* colorStr, uint32_t durationMs) {
   _color     = parseColor(colorStr);
   _hasExpiry = durationMs > 0;
-  _expiresAt = _hasExpiry ? millis() + durationMs : 0;
+  _expiryStartMs    = millis();
+  _expiryDurationMs = durationMs;
 
   if (strcmp(mode, "solid") == 0) {
     _mode = Mode::Solid;
@@ -89,7 +106,16 @@ void LedManager::applySetLight(CRGB targetColor, uint8_t brightness, const Strin
   _targetBrightness  = brightness;
   _lastSetLightCmdId = cmdId;
   _lightOn           = !isOffCommand;
+  // A freshly applied state (cloud command or NVS restore at boot) gets a full
+  // watchdog window before it can be blanked.
+  _lastCloudContactMs = millis();
   _writeRgbUnit(targetColor, brightness);
+}
+
+bool LedManager::consumeWatchdogTrip() {
+  const bool tripped = _watchdogTripped;
+  _watchdogTripped = false;
+  return tripped;
 }
 
 void LedManager::setRgbUnitOff() {

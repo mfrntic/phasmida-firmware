@@ -1,4 +1,5 @@
 #include <sensors/ProbeRegistry.h>
+#include <util/MillisTimer.h>
 
 bool ProbeRegistry::addProbe(ISensorProbe* probe) {
   if (!probe || _count >= kMaxProbes) {
@@ -46,14 +47,14 @@ void ProbeRegistry::service() {
   for (size_t i = 0; i < _count; ++i) {
     Slot& s = _slots[i];
     if (!s.present) {
-      if (now >= s.nextReinitAt) {
+      if (millisReached(now, s.nextReinitAt)) {
         s.nextReinitAt = now + kReinitBackoffMs;
         if (s.probe->detect() && s.probe->init()) {
           _setPresent(s, true);
         }
       }
     } else {
-      if (now >= s.nextPresenceCheckAt) {
+      if (millisReached(now, s.nextPresenceCheckAt)) {
         s.nextPresenceCheckAt = now + kPresenceCheckMs;
         if (s.probe->detect()) {
           s.absentDetectStreak = 0;
@@ -69,7 +70,7 @@ void ProbeRegistry::service() {
     }
   }
 
-  if (now < _nextSampleAt) {
+  if (!millisReached(now, _nextSampleAt)) {
     return;
   }
 

@@ -19,13 +19,7 @@ bool WifiManager::connect(const String& ssid, const String& password, uint32_t t
                   WiFi.dnsIP(1).toString().c_str());
   }
 
-  WiFi.persistent(false);
-  WiFi.setAutoReconnect(true);
-  WiFi.setSleep(false);
-  WiFi.disconnect(true);
-  delay(250);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(ssid.c_str(), password.c_str());
+  startConnect(ssid, password);
 
   uint32_t startAt = millis();
   int attempt = 0;
@@ -43,6 +37,19 @@ bool WifiManager::connect(const String& ssid, const String& password, uint32_t t
   }
 
   return WiFi.status() == WL_CONNECTED;
+}
+
+void WifiManager::startConnect(const String& ssid, const String& password) {
+  if (ssid.isEmpty()) {
+    return;
+  }
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.setSleep(false);
+  WiFi.disconnect(true);
+  delay(250);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid.c_str(), password.c_str());
 }
 
 bool WifiManager::startProvisioning(const String& apSsid, const String& apPassword, String& outSsid, String& outPassword,

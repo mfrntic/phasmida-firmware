@@ -4,11 +4,20 @@
 #include <stdlib.h>
 
 void TimeSync::begin() {
-  clearTimezone();
+  // configTime() starts SNTP in the background (it keeps retrying until the
+  // network is up) but also overwrites TZ with UTC. Re-apply the timezone
+  // that was configured before begin(), e.g. one restored from NVS.
+  const bool   hadLocalTz = _hasLocalTimezone;
+  const String tz         = _activeTimezone;
   configTime(0, 0,
              "pool.ntp.org",
              "time.google.com",
              "time.windows.com");
+  if (hadLocalTz) {
+    applyTimezone(tz);
+  } else {
+    clearTimezone();
+  }
 }
 
 bool TimeSync::applyTimezone(const String& posixTz) {

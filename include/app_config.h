@@ -11,6 +11,7 @@ namespace AppConfig {
 
 constexpr uint32_t kTelemetryIntervalMs = 30000;
 constexpr uint32_t kMinTelemetryIntervalMs = 5000;
+constexpr uint32_t kMaxTelemetryIntervalMs = 24UL * 60UL * 60UL * 1000UL;  // 24 h
 constexpr uint32_t kMqttReconnectBaseDelayMs = 1000;
 constexpr uint32_t kMqttAuthFailureInitialDelayMs = 30000;
 constexpr uint32_t kMqttReconnectMaxDelayMs = 60000;
@@ -71,12 +72,14 @@ constexpr const char* kNvsLightLocalOverride = "light_lovr"; // bool: local OFF 
 #if defined(PHASMIDA_TARGET_ATOMS3_LITE)
 // ATOM S3 Lite target (headless):
 // - Built-in RGB indicator LED is used as the "bottom" strip replacement.
-// - External RGB chain can be connected on a free GPIO pin.
-// - Soil moisture defaults use exposed GPIO header pins.
+// - The single Grove port (G2 = SDA, G1 = SCL) is the I2C bus for ENV / DLight
+//   units (several via a passive Unit Hub).
+// - External RGB chain and soil moisture use the bottom pin header
+//   (G5/G6/G7/G8/G38/G39), since they cannot share the Grove I2C lines.
 constexpr uint8_t  kM5Go3BottomLedPin   = 35;
 constexpr uint8_t  kM5Go3BottomLedCount = 1;
 
-constexpr uint8_t  kRgbUnitLedPin       = 2;   // PORT.CUSTOM yellow wire → Atom S3 Lite G2
+constexpr uint8_t  kRgbUnitLedPin       = 5;   // header G5 (Grove G2 is I2C SDA)
 constexpr uint8_t  kRgbUnitLedCount     = 60;
 
 constexpr uint8_t kSoilMoistureAnalogPin   = 8;
@@ -118,15 +121,10 @@ constexpr uint16_t kSoilMoistureWetMv  = 1630;
 constexpr uint16_t kSoilMoistureMaxMv  = 3300;  // AOUT rail; upper bound for any calibration point
 
 // I2C bus pins — board specific.
-// CoreS3 PORT.A (Grove): SDA=2, SCL=1.
-// AtomS3 Lite Grove port: SDA=38, SCL=39.
-#if defined(PHASMIDA_TARGET_ATOMS3_LITE)
-constexpr uint8_t kI2cSda  = 38;
-constexpr uint8_t kI2cScl  = 39;
-#else
+// CoreS3 PORT.A and the AtomS3 Lite Grove port use the same pins
+// (M5Unified ex_i2c: SDA=G2, SCL=G1). G38/G39 on AtomS3 is the internal bus.
 constexpr uint8_t kI2cSda  = 2;
 constexpr uint8_t kI2cScl  = 1;
-#endif
 
 constexpr uint32_t kI2cFreq = 400000U;
 
@@ -138,6 +136,14 @@ constexpr uint32_t kRgbVerifyCooldownMs          = 3000;   // min gap between se
 constexpr uint32_t kRgbVerifyDefaultDurationMs   = 5000;   // default durationMs
 constexpr uint32_t kRgbVerifyDefaultConfirmWindowMs = 15000; // default confirmWindowMs
 constexpr uint32_t kRgbVerifyPatternStepMs       = 500;    // ms per colour step in discovery pattern
+
+// RGB offline watchdog: if the device has had no cloud connection (MQTT) and no
+// light command for this long while the RGB unit is lit, blank the unit. SK6812
+// LEDs latch their last colour indefinitely, so without this a device that lost
+// its connection would keep showing a stale scene colour forever. The cloud
+// re-sends the current scene state within one worker tick after reconnect.
+// 0 disables the watchdog.
+constexpr uint32_t kRgbOfflineWatchdogMs = 15UL * 60UL * 1000UL;
 
 // Terrarium light bands for DLight status (lux)
 constexpr float kTerrariumLuxLowMax = 200.0f;   // < 200 lx  = LOW  (nocna faza, sjena)
