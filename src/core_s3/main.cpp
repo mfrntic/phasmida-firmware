@@ -2,6 +2,7 @@
 #include <M5Unified.h>
 
 #include <ConfigStore.h>
+#include <app_config.h>
 
 #include <sensors/ProbeRegistry.h>
 #include <sensors/Env3Probe.h>
@@ -83,6 +84,11 @@ void setup() {
     g_settingsScreen.setWifiResetCallback([]() {
       appRequestWifiReset("settings screen");
     });
+    if (AppConfig::kHasAccessoryPort) {
+      g_settingsScreen.setAccessoryPortCallbacks(
+        []() { return appGetAccessoryPortUse(); },
+        [](AccessoryPortUse use) { appSetAccessoryPortUse(use, "settings screen"); });
+    }
   };
 
   hooks.onBootLogLine = [](const String& line) {
@@ -113,7 +119,9 @@ void setup() {
 
   hooks.onUiPostProbeInit = []() {
     // LED Control screen sits after all probe screens, before Settings.
-    g_screenMgr.addScreenByPriority(&g_rgbLightScreen, 90, &g_settingsScreen);
+    if (appRgbUnitEnabled()) {
+      g_screenMgr.addScreenByPriority(&g_rgbLightScreen, 90, &g_settingsScreen);
+    }
 
     g_rgbVerificationScreen.setConfirmCallback([]() {
       Serial.println("rgb.verify.user.confirmed");

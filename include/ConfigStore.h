@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <FastLED.h>
 #include <Preferences.h>
+#include <actuators/HeaterController.h>
+#include <AccessoryPort.h>
 
 struct RuntimeConfig {
   String   wifiSsid;
@@ -51,6 +53,14 @@ public:
   PersistedLightState loadLightState();
   void setLightLocalOverride(bool enabled);
   bool isLightLocalOverrideActive();
+
+  // Heater thermostat (set-heater); load falls back to defaults (mode off).
+  void saveHeaterConfig(const HeaterConfig& cfg);
+  HeaterConfig loadHeaterConfig();
+
+  // Shared RGB/relay port selection (default None).
+  void saveAccessoryPortUse(AccessoryPortUse use);
+  AccessoryPortUse loadAccessoryPortUse();
 
 private:
   Preferences _prefs;

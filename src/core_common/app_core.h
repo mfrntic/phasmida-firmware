@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <functional>
+#include <AccessoryPort.h>
 
 // AppUiHooks — optional callbacks that the headful main.cpp fills in.
 // Headless targets pass a default-constructed (empty) AppUiHooks{}.
@@ -62,6 +63,13 @@ class ConfigStore&   appGetConfigStore();
 // Clears saved WiFi credentials and reboots into provisioning mode.
 // `source` is only used for logging (e.g. "button", "settings screen").
 void appRequestWifiReset(const char* source);
+
+// Shared RGB/relay port (AppConfig::kHasAccessoryPort targets only).
+AccessoryPortUse appGetAccessoryPortUse();
+// Saves the choice to NVS and reboots; no-op if unchanged or not applicable.
+void appSetAccessoryPortUse(AccessoryPortUse use, const char* source);
+// False when the external RGB chain is not driven on this boot.
+bool appRgbUnitEnabled();
 
 // Captures the live soil AOUT level as the wet (true) or dry (false) point,
 // exactly like the `calibrate-soil` MQTT command. On rejection `error` names

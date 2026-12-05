@@ -21,6 +21,8 @@
 
 #include <led/LedManager.h>
 #include <led/RgbVerificationManager.h>
+#include <actuators/HeaterController.h>
+#include <AccessoryPort.h>
 #include <util/MillisTimer.h>
 
 namespace {
@@ -36,6 +38,8 @@ MqttClient           g_mqtt;
 ProbeRegistry        g_probes;
 LedManager           g_ledMgr;
 RgbVerificationManager g_rgbVerification;
+HeaterController     g_heater;
+AccessoryPortUse     g_accessoryPortUse = AccessoryPortUse::None;
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
@@ -209,6 +213,62 @@ void onProbePresenceChange(ISensorProbe* probe, bool present) {
   );
 }
 
+// ── Heater ────────────────────────────────────────────────────────────────────
+
+// Thermostat input: the first present probe with a fresh temperature reading
+// (registration order: ENV III before ENV PRO).
+bool findHeaterTemperature(float& tempC) {
+  for (size_t i = 0; i < g_probes.probeCount(); ++i) {
+    if (!g_probes.isPresent(i)) continue;
+    SensorReading r{};
+    if (!g_probes.lastReading(i, r, AppConfig::kHeaterMaxReadingAgeMs)) continue;
+    if (!r.hasTemperature) continue;
+    tempC = r.temperatureC;
+    return true;
+  }
+  return false;
+}
+
+void fillHeaterJson(JsonObject heater) {
+  const HeaterConfig& cfg = g_heater.config();
+  heater["mode"]      = heaterModeName(cfg.mode);
+  heater["onBelowC"]  = cfg.onBelowC;
+  heater["offAboveC"] = cfg.offAboveC;
+  heater["relayOn"]   = g_heater.relayOn();
+  heater["reason"]    = g_heater.reason();
+  if (g_heater.hasTemperature()) {
+    heater["temperatureC"] = g_heater.lastTemperatureC();
+  } else {
+    heater["temperatureC"] = nullptr;
+  }
+}
+
+// Evaluate the thermostat; on a relay change log it, raise an event and
+// refresh the retained status. Returns true when the relay switched.
+bool serviceHeater() {
+  if (!g_heater.supported()) return false;
+  float tempC = 0.0f;
+  bool  hasTemp = findHeaterTemperature(tempC);
+  if (!g_heater.service(millis(), hasTemp, tempC)) return false;
+
+  bool        on     = g_heater.relayOn();
+  const char* reason = g_heater.reason();
+  if (hasTemp) logf("Heater relay %s (reason=%s, temp=%.2f C)", on ? "ON" : "OFF", reason, tempC);
+  else         logf("Heater relay %s (reason=%s, no temperature)", on ? "ON" : "OFF", reason);
+
+  JsonDocument details;
+  details["reason"] = reason;
+  details["mode"]   = heaterModeName(g_heater.config().mode);
+  if (hasTemp) details["temperatureC"] = tempC;
+  bool safetyCut = strcmp(reason, "hard-max") == 0 || strcmp(reason, "no-sensor") == 0;
+  publishEvent(on ? "heater-on" : "heater-off",
+               safetyCut ? "warning" : "info",
+               on ? "Heater switched on" : "Heater switched off",
+               toJson(details).c_str());
+  publishStatus("online");
+  return true;
+}
+
 // ── MQTT publish helpers ───────────────────────────────────────────────────────
 
 bool publishEvent(const char* type, const char* severity, const char* message,
@@ -265,6 +325,15 @@ bool publishStatus(const char* state, const char* reason) {
     led["activeColor"] = colorHex;
     led["brightness"]  = g_ledMgr.activeBrightness();
     led["lastCmdId"]   = g_ledMgr.lastSetLightCmdId();
+  }
+
+  if (g_heater.supported()) {
+    fillHeaterJson(doc["heater"].to<JsonObject>());
+  }
+  if (AppConfig::kHasAccessoryPort) {
+    JsonObject port = doc["accessoryPort"].to<JsonObject>();
+    port["pin"] = AppConfig::kHeaterRelayPin;
+    port["use"] = accessoryPortUseName(g_accessoryPortUse);
   }
 
   String payload;
@@ -566,6 +635,14 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
     return;
   }
 
+  if (!g_ledMgr.rgbUnitEnabled() &&
+      (type == "set-light" || type == "force-light-on" ||
+       type == "start-rgb-verification")) {
+    publishCommandAck(cmdId, "rejected", "rgb_not_supported",
+                      "RGB chain is not enabled on this device (see set-accessory-port)");
+    return;
+  }
+
   if (type == "set-light") {
     if (g_rgbVerification.isPending()) {
       publishCommandAck(cmdId, "rejected", "verification_in_progress",
@@ -691,6 +768,73 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
     result["state"]     = "resolved";
     result["action"]    = type == "confirm-rgb-verification" ? "confirm" : "reject";
     publishCommandAck(cmdId, "ok", nullptr, nullptr, toJson(result).c_str());
+    return;
+  }
+
+  if (type == "set-accessory-port") {
+    // {"use":"none"|"rgb"|"relay"} — what is plugged into the shared port.
+    // Stored in NVS; the device reboots to re-initialise its pins.
+    if (!AppConfig::kHasAccessoryPort) {
+      publishCommandAck(cmdId, "rejected", "not_applicable",
+                        "RGB chain and heater relay have separate pins on this device");
+      return;
+    }
+    AccessoryPortUse use;
+    const char* useStr = cmd["params"]["use"] | (const char*)nullptr;
+    if (!parseAccessoryPortUse(useStr, use)) {
+      publishCommandAck(cmdId, "rejected", "invalid_use",
+                        "params.use must be \"none\", \"rgb\" or \"relay\"");
+      return;
+    }
+    bool reboot = use != g_accessoryPortUse;
+    JsonDocument result;
+    result["use"]       = accessoryPortUseName(use);
+    result["rebooting"] = reboot;
+    publishCommandAck(cmdId, "ok", nullptr, nullptr, toJson(result).c_str());
+    if (reboot) appSetAccessoryPortUse(use, "set-accessory-port command");
+    return;
+  }
+
+  if (type == "set-heater") {
+    // Missing fields keep their current value, e.g. {"mode":"off"} keeps the
+    // thresholds. The merged config is validated before anything changes.
+    if (!g_heater.supported()) {
+      publishCommandAck(cmdId, "rejected", "heater_not_supported",
+                        "No heater relay enabled on this device (see set-accessory-port)");
+      return;
+    }
+    HeaterConfig next = g_heater.config();
+    const char* modeStr = cmd["params"]["mode"] | (const char*)nullptr;
+    if (modeStr != nullptr && !parseHeaterMode(modeStr, next.mode)) {
+      publishCommandAck(cmdId, "rejected", "invalid_mode",
+                        "params.mode must be \"off\", \"on\" or \"auto\"");
+      return;
+    }
+    next.onBelowC  = cmd["params"]["onBelowC"]  | next.onBelowC;
+    next.offAboveC = cmd["params"]["offAboveC"] | next.offAboveC;
+    const char* error = nullptr;
+    if (!isValidHeaterConfig(next, error)) {
+      char msg[112];
+      snprintf(msg, sizeof(msg),
+               "Need %.0f <= onBelowC, offAboveC <= %.0f and offAboveC - onBelowC >= %.1f",
+               AppConfig::kHeaterMinSetpointC, AppConfig::kHeaterMaxSetpointC,
+               AppConfig::kHeaterMinHysteresisC);
+      publishCommandAck(cmdId, "rejected", error, msg);
+      return;
+    }
+
+    g_heater.setConfig(next);
+    g_configStore.saveHeaterConfig(next);
+    logf("set-heater: mode=%s onBelow=%.1f offAbove=%.1f",
+         heaterModeName(next.mode), next.onBelowC, next.offAboveC);
+    // Apply now so the ack reports the resulting relay state. A relay change
+    // already refreshes the status; otherwise publish it for the new config.
+    bool switched = serviceHeater();
+
+    JsonDocument result;
+    fillHeaterJson(result.to<JsonObject>());
+    publishCommandAck(cmdId, "ok", nullptr, nullptr, toJson(result).c_str());
+    if (!switched) publishStatus("online");
     return;
   }
 
@@ -828,9 +972,24 @@ void appBegin(const AppUiHooks& hooks) {
   Serial.println("[app_core] serial ready");
   randomSeed(esp_random());  // MQTT reconnect jitter uses random()
 
+  // NVS opens this early because the accessory-port choice decides which
+  // pins the LED manager and the heater relay may drive.
+  bool nvsOpen = g_configStore.begin();
+  g_accessoryPortUse = AppConfig::kHasAccessoryPort
+                         ? g_configStore.loadAccessoryPortUse()
+                         : AccessoryPortUse::None;
+  bool   rgbUnitEnabled = !AppConfig::kHasAccessoryPort ||
+                          g_accessoryPortUse == AccessoryPortUse::Rgb;
+  int8_t heaterPin      = (!AppConfig::kHasAccessoryPort ||
+                           g_accessoryPortUse == AccessoryPortUse::Relay)
+                            ? AppConfig::kHeaterRelayPin : static_cast<int8_t>(-1);
+
   // Init LED manager immediately so strip data pin is driven LOW before WiFi.
   // Prevents WS2812B first-LED green artifact from floating GPIO during boot.
-  g_ledMgr.begin();
+  g_ledMgr.begin(rgbUnitEnabled);
+  // Heater relay OFF before anything slow (WiFi portal can block for minutes);
+  // the saved thermostat config is applied once the runtime config is loaded.
+  g_heater.begin(heaterPin, AppConfig::kHeaterRelayActiveHigh);
 
   if (g_hooks.onBootStart) {
     g_hooks.onBootStart();
@@ -845,7 +1004,7 @@ void appBegin(const AppUiHooks& hooks) {
   logf("MQTT clientId: %s", g_identity.mqttClientId().c_str());
 
   bootLog(bootStep, "Opening NVS namespace");
-  if (!g_configStore.begin()) {
+  if (!nvsOpen) {
     logLine("NVS: failed to open preferences namespace");
   } else {
     bootLog(bootStep, "NVS namespace opened");
@@ -882,6 +1041,16 @@ void appBegin(const AppUiHooks& hooks) {
     }
   } else {
     logLine("Timezone not configured; clock mode defaults to UTC");
+  }
+  if (AppConfig::kHasAccessoryPort) {
+    logf("Accessory port (G%d): %s", AppConfig::kHeaterRelayPin,
+         accessoryPortUseName(g_accessoryPortUse));
+  }
+  if (g_heater.supported()) {
+    g_heater.setConfig(g_configStore.loadHeaterConfig());
+    const HeaterConfig& hc = g_heater.config();
+    logf("Heater: relay on G%d, mode=%s, on below %.1f C, off above %.1f C",
+         AppConfig::kHeaterRelayPin, heaterModeName(hc.mode), hc.onBelowC, hc.offAboveC);
   }
   bootLog(bootStep, "Runtime configuration loaded");
 
@@ -985,7 +1154,7 @@ void appBegin(const AppUiHooks& hooks) {
     if (strcmp(e, "connected") == 0) {
       bool subOk = g_mqtt.subscribe(g_identity.cmdTopic(), AppConfig::kMqttQos);
       logf("MQTT: subscribe %s => %s", g_identity.cmdTopic().c_str(), subOk ? "ok" : "fail");
-      restorePersistedLightIfValid();
+      if (g_ledMgr.rgbUnitEnabled()) restorePersistedLightIfValid();
       publishStatus("online");
       g_lastStatusHeartbeatAt = millis();
     }
@@ -1056,6 +1225,24 @@ bool appCaptureSoilCalibrationPoint(bool wet, uint16_t& capturedMv, const char*&
   return captureSoilCalibrationPoint(wet, capturedMv, error);
 }
 
+AccessoryPortUse appGetAccessoryPortUse() {
+  return g_accessoryPortUse;
+}
+
+bool appRgbUnitEnabled() {
+  return g_ledMgr.rgbUnitEnabled();
+}
+
+void appSetAccessoryPortUse(AccessoryPortUse use, const char* source) {
+  if (!AppConfig::kHasAccessoryPort || use == g_accessoryPortUse) return;
+  logf("Accessory port -> %s (%s); rebooting to apply",
+       accessoryPortUseName(use), source);
+  g_configStore.saveAccessoryPortUse(use);
+  publishStatus("offline", "reconfigure");
+  delay(200);  // brief window for MQTT to flush
+  ESP.restart();
+}
+
 void appOnRgbVerifyConfirm() {
   g_rgbVerification.onConfirm();
 }
@@ -1114,6 +1301,8 @@ void appUpdate() {
     publishTelemetry();
     g_lastTelemetryAt = millis();
   }
+
+  serviceHeater();
 
   g_ledMgr.service(g_mqtt.isConnected());
   if (g_ledMgr.consumeWatchdogTrip()) {

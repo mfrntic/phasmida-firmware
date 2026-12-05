@@ -62,6 +62,12 @@ constexpr const char* kNvsTimezone = "timezone";
 constexpr const char* kNvsSoilDryMv = "soil_dry_mv";   // uint16_t, per-pot calibration
 constexpr const char* kNvsSoilWetMv = "soil_wet_mv";   // uint16_t, per-pot calibration
 
+// Heater thermostat (set-heater)
+constexpr const char* kNvsHeaterMode     = "heat_mode";   // uint8_t HeaterMode
+constexpr const char* kNvsHeaterOnBelow  = "heat_on_c";   // float, switch ON below
+constexpr const char* kNvsHeaterOffAbove = "heat_off_c";  // float, switch OFF above
+constexpr const char* kNvsAccessoryPortUse = "port_use";  // uint8_t AccessoryPortUse
+
 // Persisted RGB set-light state (survives reboot)
 constexpr const char* kNvsLightColor      = "light_color";  // uint32_t packed RGB
 constexpr const char* kNvsLightBrightness = "light_brt";    // uint8_t
@@ -84,6 +90,9 @@ constexpr uint8_t  kRgbUnitLedCount     = 60;
 
 constexpr uint8_t kSoilMoistureAnalogPin   = 8;
 constexpr uint8_t kSoilMoistureDigitalPin  = 7;
+
+// Heater relay (M5Stack Mini 3A Relay Unit) — signal on header G6.
+constexpr int8_t   kHeaterRelayPin      = 6;
 #else
 // CoreS3 + M5GO3 Bottom defaults.
 constexpr uint8_t  kM5Go3BottomLedPin   = 5;   // M5-Bus RGB signal → CoreS3 GPIO5
@@ -100,7 +109,34 @@ constexpr uint8_t  kRgbUnitLedCount     = 60;  // max addressed external chain l
 constexpr uint8_t kSoilMoistureAnalogPin   = 8;   // PORT.B AOUT (Analog Output, white wire) -> G8
 constexpr uint8_t kSoilMoistureDigitalPin  = 9;   // PORT.B DOUT (Digital Output, yellow wire) -> G9
 
+// Heater relay (Mini 3A Relay Unit) on PORT.C: yellow wire = G17, the same
+// pin as the RGB chain. Which one is plugged in is a runtime setting (see
+// kHasAccessoryPort below).
+constexpr int8_t   kHeaterRelayPin      = 17;
 #endif
+
+// When the RGB chain and the heater relay share a pin, only one of them can be
+// driven (FastLED would pull the relay signal LOW on every frame). The user
+// picks the accessory (`set-accessory-port` / CoreS3 Settings); it is stored in
+// NVS (kNvsAccessoryPortUse) and applied at boot. Targets with separate pins
+// drive both and ignore the setting.
+constexpr bool kHasAccessoryPort = kHeaterRelayPin == static_cast<int8_t>(kRgbUnitLedPin);
+
+// Heater thermostat (both targets). The relay (Mini 3A Relay Unit) is
+// active-high: signal HIGH closes COM–NO and powers the heater.
+constexpr bool     kHeaterRelayActiveHigh = true;
+// Settable threshold range; offAbove must exceed onBelow by at least the gap.
+constexpr float    kHeaterMinSetpointC    = 5.0f;
+constexpr float    kHeaterMaxSetpointC    = 40.0f;
+constexpr float    kHeaterMinHysteresisC  = 0.5f;
+// Safety cut-off: above this the relay is forced OFF in every mode, manual "on"
+// included. Must stay above kHeaterMaxSetpointC.
+constexpr float    kHeaterHardMaxC        = 42.0f;
+// Without a temperature reading newer than this the thermostat fails safe (OFF).
+constexpr uint32_t kHeaterMaxReadingAgeMs = 2UL * 60UL * 1000UL;
+// Minimum time between thermostat-driven relay switches (protects the relay
+// contacts from chatter). Safety cut-offs ignore it.
+constexpr uint32_t kHeaterMinSwitchIntervalMs = 30000;
 
 // Soil moisture calibration (both targets).
 // Unit Earth (U019 schematic): probe sits between a 10k pull-up to 3.3V and
