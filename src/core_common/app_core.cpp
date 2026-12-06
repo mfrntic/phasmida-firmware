@@ -325,6 +325,13 @@ bool publishStatus(const char* state, const char* reason) {
     led["activeColor"] = colorHex;
     led["brightness"]  = g_ledMgr.activeBrightness();
     led["lastCmdId"]   = g_ledMgr.lastSetLightCmdId();
+    if (g_ledMgr.rgbUnitEnabled()) {
+      const RgbUnitConfig& rc = g_ledMgr.rgbUnitConfig();
+      led["ledCount"]          = rc.ledCount;
+      led["maxCurrentA"]       = rc.maxCurrentA;
+      led["estimatedCurrentA"] = roundf(g_ledMgr.rgbEstimatedCurrentA() * 100.0f) / 100.0f;
+      led["currentLimited"]    = g_ledMgr.rgbCurrentLimited();
+    }
   }
 
   if (g_heater.supported()) {
@@ -547,6 +554,31 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
       return;
     }
 
+    // RGB chain: attached LED count and current limit (amperes, 0 = off).
+    RgbUnitConfig rgbCfg = g_ledMgr.rgbUnitConfig();
+    JsonVariantConst rgbCountVar = cmd["params"]["rgbLedCount"];
+    JsonVariantConst rgbMaxAVar  = cmd["params"]["rgbMaxCurrentA"];
+    if (!rgbCountVar.isNull()) {
+      if (!rgbCountVar.is<int>() || !isValidRgbLedCount(rgbCountVar.as<int>())) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "rgbLedCount must be an integer 1-%u",
+                 static_cast<unsigned>(AppConfig::kRgbUnitLedCount));
+        publishCommandAck(cmdId, "rejected", "invalid_rgb_led_count", msg);
+        return;
+      }
+      rgbCfg.ledCount = static_cast<uint8_t>(rgbCountVar.as<int>());
+    }
+    if (!rgbMaxAVar.isNull()) {
+      if (!rgbMaxAVar.is<float>() || !isValidRgbMaxCurrentA(rgbMaxAVar.as<float>())) {
+        publishCommandAck(cmdId, "rejected", "invalid_rgb_max_current",
+                          "rgbMaxCurrentA must be 0 (no limit) or 0.1-10 A");
+        return;
+      }
+      rgbCfg.maxCurrentA = rgbMaxAVar.as<float>();
+    }
+    bool rgbChanged = rgbCfg.ledCount != g_ledMgr.rgbUnitConfig().ledCount ||
+                      rgbCfg.maxCurrentA != g_ledMgr.rgbUnitConfig().maxCurrentA;
+
     uint32_t requestedInterval = cmd["params"]["telemetryIntervalMs"] | g_telemetryIntervalMs;
     g_telemetryIntervalMs = constrain(requestedInterval,
                                       AppConfig::kMinTelemetryIntervalMs,
@@ -558,12 +590,19 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
     if (soilDryMv != g_runtimeCfg.soilDryMv || soilWetMv != g_runtimeCfg.soilWetMv) {
       applySoilCalibration(soilDryMv, soilWetMv, true);
     }
-    char resultJson[96];
-    snprintf(resultJson, sizeof(resultJson),
-             "{\"telemetryIntervalMs\":%lu,\"soilDryMv\":%u,\"soilWetMv\":%u}",
-             (unsigned long)g_telemetryIntervalMs,
-             static_cast<unsigned>(soilDryMv), static_cast<unsigned>(soilWetMv));
-    publishCommandAck(cmdId, "ok", nullptr, nullptr, resultJson);
+    if (rgbChanged) {
+      g_ledMgr.setRgbUnitConfig(rgbCfg);
+      g_configStore.saveRgbUnitConfig(rgbCfg);
+      logf("RGB chain: %u LEDs, current limit %.2f A", rgbCfg.ledCount, rgbCfg.maxCurrentA);
+    }
+    JsonDocument result;
+    result["telemetryIntervalMs"] = g_telemetryIntervalMs;
+    result["soilDryMv"]           = soilDryMv;
+    result["soilWetMv"]           = soilWetMv;
+    result["rgbLedCount"]         = rgbCfg.ledCount;
+    result["rgbMaxCurrentA"]      = rgbCfg.maxCurrentA;
+    publishCommandAck(cmdId, "ok", nullptr, nullptr, toJson(result).c_str());
+    if (rgbChanged) publishStatus("online");
     return;
   }
 
@@ -961,6 +1000,9 @@ void appBegin(const AppUiHooks& hooks) {
 
   auto cfg = M5.config();
   M5.begin(cfg);
+  if (AppConfig::kReleaseInternalI2c) {
+    M5.In_I2C.release();  // our external bus uses the internal-bus pins
+  }
 
   Serial.begin(115200);
   // Give USB CDC a brief window to attach so boot logs are visible in monitor.
@@ -987,6 +1029,7 @@ void appBegin(const AppUiHooks& hooks) {
   // Init LED manager immediately so strip data pin is driven LOW before WiFi.
   // Prevents WS2812B first-LED green artifact from floating GPIO during boot.
   g_ledMgr.begin(rgbUnitEnabled);
+  if (nvsOpen) g_ledMgr.setRgbUnitConfig(g_configStore.loadRgbUnitConfig());
   // Heater relay OFF before anything slow (WiFi portal can block for minutes);
   // the saved thermostat config is applied once the runtime config is loaded.
   g_heater.begin(heaterPin, AppConfig::kHeaterRelayActiveHigh);

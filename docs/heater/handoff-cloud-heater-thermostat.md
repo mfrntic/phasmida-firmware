@@ -26,6 +26,10 @@ Device types:
   coexist.
 - `core_s3` — PORT.C is shared: the user must pick what is plugged in
   (`none` / `rgb` / `relay`). Default after flashing is `none` (neither works).
+- `atoms3_lite` built for the Atomic PortABC base (firmware env
+  `atoms3_lite_portabc`) — PORT.C is shared exactly like on CoreS3, same
+  command, same status field. It still reports `deviceType: "atoms3_lite"`, so
+  **decide on the presence of `accessoryPort` in status, not on device type**.
 
 ### MQTT contract (all on the existing topics `phasmida/{slug}/cmd`, `/cmd/ack`, `/status`, `/events`)
 
@@ -47,7 +51,7 @@ Commands use the usual envelope `{cmdId, type, issuedAt, ttlMs, params}`.
   `invalid_hysteresis`, `heater_not_supported` (no relay enabled — on CoreS3
   the accessory port isn't set to `relay`)
 
-**2. `set-accessory-port`** (CoreS3 only)
+**2. `set-accessory-port`** (devices that report `accessoryPort`)
 
 ```json
 { "type": "set-accessory-port", "params": { "use": "relay" } }
@@ -57,7 +61,8 @@ Commands use the usual envelope `{cmdId, type, issuedAt, ttlMs, params}`.
 - ack `ok`, `result`: `{ "use": "relay", "rebooting": true }` — when the value
   changes the device **reboots** right after the ack (goes offline with
   status `reason: "reconfigure"`, back online in ~10–20 s)
-- ack `rejected`: `invalid_use`, `not_applicable` (AtomS3 Lite)
+- ack `rejected`: `invalid_use`, `not_applicable` (AtomS3 Lite wired
+  directly, which drives both on separate pins)
 
 **3. Status payload additions** (retained `/status`, sent on connect, every
 5 min, and on every relay change / config change)
@@ -74,7 +79,8 @@ Commands use the usual envelope `{cmdId, type, issuedAt, ttlMs, params}`.
 ```
 
 - `heater` is present only when the device has a relay enabled
-- `accessoryPort` is present only on devices with a shared port (CoreS3)
+- `accessoryPort` is present only on devices with a shared port (CoreS3 and
+  AtomS3 Lite on the PortABC base; `pin` 17 or 5)
 - `reason`: `manual`, `below-threshold`, `above-threshold`, `in-band`
   (between thresholds, state kept), `no-sensor` (no fresh temperature → OFF),
   `hard-max` (≥ 42 °C safety cut-off → OFF), `not-evaluated`
@@ -91,6 +97,20 @@ Commands use the usual envelope `{cmdId, type, issuedAt, ttlMs, params}`.
 
 **5. RGB on CoreS3 when port ≠ `rgb`:** `set-light`, `force-light-on` and
 `start-rgb-verification` are acked `rejected` / `rgb_not_supported`.
+
+**6. RGB chain LED count and current limit** — two new optional `set-config`
+params (persisted on the device, see `docs/MQTT-PROTOCOL-v1.md` in the
+firmware repo):
+
+- `rgbLedCount`: integer 1–60, LEDs actually attached (default 60). The chain
+  gives no feedback, so the user must enter it.
+- `rgbMaxCurrentA`: number in amperes, `0` = no limit (default), else 0.1–10.
+  The device estimates the draw from the colour it sends and dims the chain to
+  stay under the limit.
+- rejections: `invalid_rgb_led_count`, `invalid_rgb_max_current`
+- ack `result` now also has `rgbLedCount`, `rgbMaxCurrentA`
+- status `led` gains `ledCount`, `maxCurrentA`, `estimatedCurrentA`,
+  `currentLimited` (only when the RGB chain is enabled)
 
 ### Current cloud gaps (verified)
 
@@ -114,10 +134,8 @@ Commands use the usual envelope `{cmdId, type, issuedAt, ttlMs, params}`.
    Validate params with the same limits as firmware so the user gets an
    immediate 400 instead of a device rejection.
 3. `POST /devices/:id/commands/set-accessory-port` — same pattern; reject
-   with 400 for devices that don't report `accessoryPort` in status. (Every
-   device payload carries `deviceType` = `atoms3_lite` / `core_s3`; check how
-   the cloud stores it — `devices.device_type` comes from the API key and may
-   be a generic value, so prefer the status field.)
+   with 400 for devices that don't report `accessoryPort` in status. Do not
+   gate on device type: an AtomS3 Lite on the PortABC base has the port too.
 4. `handleCmdAck()`: on `ok` ack of `set-heater`, store the result as the
    device's desired heater config (e.g. `devices.capabilities.heater`) like
    `set-timezone` does; on `set-accessory-port` store
@@ -140,15 +158,19 @@ Commands use the usual envelope `{cmdId, type, issuedAt, ttlMs, params}`.
      step 0.5, client-side validation mirroring the limits.
    - Live state: relay ON/OFF badge, current temperature, human-readable
      reason (e.g. "Off — no temperature sensor", "Off — safety cut-off 42 °C").
-   - Show the panel only when status has `heater`, or on CoreS3 with
+   - Show the panel only when status has `heater`, or when
      `accessoryPort.use === 'relay'`.
-2. CoreS3 only: "Port C accessory" selector (Nothing / RGB strip / Heater
+2. Devices whose status has `accessoryPort`: "Port C accessory" selector (Nothing / RGB strip / Heater
    relay) with a note that the device restarts. After the ack, expect the
    device offline briefly; don't show it as an error.
-3. On CoreS3 with port ≠ `rgb`, hide/disable the RGB lighting controls and
+3. On devices with `accessoryPort` and port ≠ `rgb`, hide/disable the RGB lighting controls and
    exclude the device from scene targeting (scenes would get
    `rgb_not_supported`).
 4. Device timeline / event list: render `heater-on` / `heater-off` with reason.
+5. RGB lighting settings: "Number of LEDs" (1–60) and "Current limit (A)"
+   (0 = off, step 0.1) sent via `set-config`; show `estimatedCurrentA` and a
+   "dimmed by current limit" hint when `currentLimited` is true. Pass both
+   params through the existing set-config route/validation.
 
 ### Out of scope
 
@@ -161,6 +183,7 @@ Commands use the usual envelope `{cmdId, type, issuedAt, ttlMs, params}`.
 
 - From the portal you can set Auto 20/25 on an AtomS3 Lite and see the ack,
   then the relay state and reason update from status.
-- On a CoreS3 you can switch Port C to "Heater relay", the device reboots,
-  comes back with `accessoryPort.use = relay`, and the heater panel appears.
+- On a CoreS3 or a PortABC Atom you can switch Port C to "Heater relay", the
+  device reboots, comes back with `accessoryPort.use = relay`, and the heater
+  panel appears.
 - API tests pass.

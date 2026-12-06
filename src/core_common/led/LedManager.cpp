@@ -127,6 +127,8 @@ bool LedManager::consumeWatchdogTrip() {
 
 void LedManager::setRgbUnitOff() {
   _lightOn = false;
+  _rgbEstimatedA     = 0.0f;
+  _rgbCurrentLimited = false;
   fill_solid(_rgbUnitLeds, AppConfig::kRgbUnitLedCount, CRGB::Black);
   FastLED.show();
 }
@@ -168,15 +170,44 @@ void LedManager::endVerificationPattern() {
   }
 }
 
-void LedManager::_writeRgbUnit(CRGB color, uint8_t brightness) {
-  if (brightness == 0) {
-    fill_solid(_rgbUnitLeds, AppConfig::kRgbUnitLedCount, CRGB::Black);
-    FastLED.show();
-    return;
+void LedManager::setRgbUnitConfig(const RgbUnitConfig& cfg) {
+  _rgbCfg = cfg;
+  if (_verificationActive) return;  // the pattern ticker re-renders next step
+  if (_lightOn) {
+    _writeRgbUnit(_toColor, _targetBrightness);
+  } else {
+    _writeRgbUnit(CRGB::Black, 0);
   }
+}
+
+void LedManager::_writeRgbUnit(CRGB color, uint8_t brightness) {
+  const uint8_t count = _rgbCfg.ledCount;
   CRGB scaled = color;
-  scaled.nscale8(brightness);
-  fill_solid(_rgbUnitLeds, AppConfig::kRgbUnitLedCount, scaled);
+  if (brightness == 0) {
+    scaled = CRGB::Black;
+  } else {
+    scaled.nscale8(brightness);
+  }
+
+  // Estimated draw of the whole chain: every lit LED shows the same colour.
+  const float idleA    = count * AppConfig::kRgbLedIdleMa / 1000.0f;
+  const float channelA = count * AppConfig::kRgbLedChannelMa / 1000.0f *
+                         (scaled.r + scaled.g + scaled.b) / 255.0f;
+  _rgbCurrentLimited = false;
+  if (_rgbCfg.maxCurrentA > 0.0f && channelA > 0.0f &&
+      idleA + channelA > _rgbCfg.maxCurrentA) {
+    float factor = (_rgbCfg.maxCurrentA - idleA) / channelA;
+    if (factor < 0.0f) factor = 0.0f;
+    scaled.nscale8(static_cast<uint8_t>(factor * 255.0f));
+    _rgbCurrentLimited = true;
+  }
+  _rgbEstimatedA = idleA + count * AppConfig::kRgbLedChannelMa / 1000.0f *
+                           (scaled.r + scaled.g + scaled.b) / 255.0f;
+
+  // LEDs past the configured count get black (harmless if absent, and keeps a
+  // longer chain from showing stale colours after the count is lowered).
+  fill_solid(_rgbUnitLeds, AppConfig::kRgbUnitLedCount, CRGB::Black);
+  fill_solid(_rgbUnitLeds, count, scaled);
   FastLED.show();
 }
 

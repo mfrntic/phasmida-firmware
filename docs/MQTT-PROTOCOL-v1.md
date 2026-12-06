@@ -234,8 +234,14 @@ All params optional; omitted values keep their current setting. Persisted in NVS
 | `telemetryIntervalMs` | uint32 | clamped to >= 5000; probe sampling follows it (capped at 30 s) |
 | `soilDryMv` | uint16 | Unit Earth AOUT level mapped to 0 % (bone-dry soil) |
 | `soilWetMv` | uint16 | Unit Earth AOUT level mapped to 100 % (freshly watered soil) |
+| `rgbLedCount` | int | LEDs actually attached to the external RGB chain, 1–60 (default 60) |
+| `rgbMaxCurrentA` | number | current limit for the RGB chain in amperes, `0` = no limit (default), otherwise 0.1–10 |
 
-Soil pair must satisfy `0 < soilWetMv < soilDryMv <= 3300`, otherwise `rejected` / `invalid_soil_calibration` and nothing changes. Defaults (M5 water-based): dry 2900, wet 1630. Ack `result`: `{ "telemetryIntervalMs", "soilDryMv", "soilWetMv" }`.
+Soil pair must satisfy `0 < soilWetMv < soilDryMv <= 3300`, otherwise `rejected` / `invalid_soil_calibration` and nothing changes. Defaults (M5 water-based): dry 2900, wet 1630. Other rejections: `invalid_rgb_led_count`, `invalid_rgb_max_current`. A rejected command changes nothing. Ack `result`: `{ "telemetryIntervalMs", "soilDryMv", "soilWetMv", "rgbLedCount", "rgbMaxCurrentA" }`.
+
+**RGB LED count and current limit.** WS2812/SK6812 chains give no feedback, so the device cannot tell how many LEDs are attached; `rgbLedCount` says so. Only that many LEDs are lit (the rest of the 60 addressed are sent black). The current is not measured: the device estimates it from the colour it sends (~20 mA per fully driven channel, ~60 mA per LED at full white, plus ~1 mA idle per LED) and, when the estimate exceeds `rgbMaxCurrentA`, dims the whole chain just enough to stay under it. Set the limit with some margin below what the supply and wiring can carry (e.g. 2.5 for a 3 A USB-C supply on Unit TypeC2Grove); for a chain powered from the device itself, keep it low (e.g. 0.5). A changed value re-renders the current light immediately and triggers a status publish.
+
+The status `led` object then also carries `ledCount`, `maxCurrentA`, `estimatedCurrentA` (estimate for the current frame, after limiting) and `currentLimited` (true when the limit dimmed it); omitted on devices where the RGB chain is not enabled.
 
 ### `calibrate-soil`
 

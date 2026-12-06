@@ -7,7 +7,10 @@ connection. The cloud only sets the mode and thresholds.
 
 Supported on:
 
-- `atoms3_lite` — relay signal on header **G6**
+- `atoms3_lite` (build env `atoms3_lite`) — relay signal on header **G6**
+- `atoms3_lite` on the Atomic PortABC base (build env `atoms3_lite_portabc`) —
+  relay on **PORT.C** (yellow wire = G5), shared with the RGB chain; see
+  "Accessory port" below.
 - `core_s3` — relay on **PORT.C** (yellow wire = G17), shared with the RGB
   chain; see "Accessory port" below.
 
@@ -16,15 +19,29 @@ Supported on:
 Plug the relay unit's Grove cable straight into PORT.C on the M5GO
 bottom, then select "Heater relay" for the accessory port.
 
-## Accessory port (CoreS3)
+## Wiring (AtomS3 Lite on the PortABC base)
+
+Flash the `atoms3_lite_portabc` env. The base routes the Atom's pins to three
+Grove ports:
+
+| Port   | Yellow | White | Use |
+|--------|--------|-------|-----|
+| PORT.A | G38    | G39   | I2C: ENV III / ENV PRO / DLight |
+| PORT.B | G7     | G8    | Soil moisture (Unit Earth) |
+| PORT.C | G5     | G6    | Accessory port: RGB chain **or** heater relay |
+
+The Atom's own Grove port is not used in this build.
+
+## Accessory port (CoreS3, AtomS3 Lite on PortABC)
 
 PORT.C carries either the RGB chain or the heater relay, never both: they use
-the same pin (G17) and neither can be detected electrically. The choice is
-stored in NVS and applied at boot. Default is `none` — a freshly flashed
-CoreS3 drives neither accessory until one is selected.
+the same pin (G17 on CoreS3, G5 on the Atom base) and neither can be detected
+electrically. The choice is stored in NVS and applied at boot. Default is
+`none` — a freshly flashed device drives neither accessory until one is
+selected.
 
-Select it either on the device (Settings → "Port C: …" — tap to cycle,
-"Apply" saves and reboots) or with the command:
+Select it on the CoreS3 (Settings → "Port C: …" — tap to cycle, "Apply" saves
+and reboots) or, on both devices, with the command:
 
 ```json
 { "type": "set-accessory-port", "params": { "use": "relay" } }
@@ -32,13 +49,14 @@ Select it either on the device (Settings → "Port C: …" — tap to cycle,
 
 `use`: `none` | `rgb` | `relay`. Ack result: `{ "use": "relay", "rebooting": true }`;
 the device reboots when the value changes. Errors: `invalid_use`,
-`not_applicable` (AtomS3 Lite has separate pins and always drives both).
+`not_applicable` (AtomS3 Lite built for direct wiring has separate pins and
+always drives both).
 
 While the port is not set to `rgb`: `set-light`, `force-light-on` and
 `start-rgb-verification` are rejected with `rgb_not_supported` and the LED
 Control screen is hidden. While it is not set to `relay`: `set-heater` is
 rejected with `heater_not_supported`. The status payload reports
-`accessoryPort: { "pin": 17, "use": "…" }`.
+`accessoryPort: { "pin": 17, "use": "…" }` (`pin` 5 on the Atom base).
 
 ## Wiring (AtomS3 Lite)
 

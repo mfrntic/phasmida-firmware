@@ -203,3 +203,19 @@ AccessoryPortUse ConfigStore::loadAccessoryPortUse() {
   return v <= static_cast<uint8_t>(AccessoryPortUse::Relay)
            ? static_cast<AccessoryPortUse>(v) : AccessoryPortUse::None;
 }
+
+void ConfigStore::saveRgbUnitConfig(const RgbUnitConfig& cfg) {
+  if (!_open) return;
+  _prefs.putUChar(AppConfig::kNvsRgbLedCount, cfg.ledCount);
+  _prefs.putFloat(AppConfig::kNvsRgbMaxCurrentA, cfg.maxCurrentA);
+}
+
+RgbUnitConfig ConfigStore::loadRgbUnitConfig() {
+  RgbUnitConfig cfg;
+  if (!_open) return cfg;
+  uint8_t count = _prefs.getUChar(AppConfig::kNvsRgbLedCount, cfg.ledCount);
+  float   amps  = _prefs.getFloat(AppConfig::kNvsRgbMaxCurrentA, cfg.maxCurrentA);
+  if (isValidRgbLedCount(count))  cfg.ledCount    = count;
+  if (isValidRgbMaxCurrentA(amps)) cfg.maxCurrentA = amps;
+  return cfg;
+}

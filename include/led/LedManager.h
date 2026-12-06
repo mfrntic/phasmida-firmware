@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <FastLED.h>
 #include <app_config.h>
+#include <led/RgbUnitConfig.h>
 
 // LedManager
 // ----------
@@ -46,6 +47,14 @@ public:
   void applySetLight(CRGB targetColor, uint8_t brightness, const String& cmdId);
 
   void setRgbUnitOff();  // immediately blanks the RGB unit, resets to Idle
+
+  // Attached LED count and current limit; re-renders the current light.
+  void setRgbUnitConfig(const RgbUnitConfig& cfg);
+  const RgbUnitConfig& rgbUnitConfig() const { return _rgbCfg; }
+  // Estimated draw of the last frame (after limiting) and whether the limit
+  // dimmed it.
+  float rgbEstimatedCurrentA() const { return _rgbEstimatedA; }
+  bool  rgbCurrentLimited()    const { return _rgbCurrentLimited; }
 
   // ── RGB Soft Hotplug Verification pattern ─────────────────────────────────
   // Saves current set-light state, starts non-blocking discovery colour cycle.
@@ -98,7 +107,11 @@ private:
   bool _rgbUnitEnabled = true;
   CRGB _rgbUnitLeds[AppConfig::kRgbUnitLedCount];
 
-  void _writeRgbUnit(CRGB color, uint8_t brightness);  // scale + fill + show
+  void _writeRgbUnit(CRGB color, uint8_t brightness);  // scale + limit + fill + show
+
+  RgbUnitConfig _rgbCfg;
+  float         _rgbEstimatedA     = 0.0f;
+  bool          _rgbCurrentLimited = false;
 
   // ── Verification pattern state ────────────────────────────────────────────
   bool     _verificationActive      = false;

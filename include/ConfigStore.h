@@ -5,6 +5,7 @@
 #include <Preferences.h>
 #include <actuators/HeaterController.h>
 #include <AccessoryPort.h>
+#include <led/RgbUnitConfig.h>
 
 struct RuntimeConfig {
   String   wifiSsid;
@@ -57,6 +58,11 @@ public:
   // Heater thermostat (set-heater); load falls back to defaults (mode off).
   void saveHeaterConfig(const HeaterConfig& cfg);
   HeaterConfig loadHeaterConfig();
+
+  // External RGB chain: attached LED count and current limit; load falls
+  // back to defaults (all LEDs, no limit) for missing or invalid values.
+  void saveRgbUnitConfig(const RgbUnitConfig& cfg);
+  RgbUnitConfig loadRgbUnitConfig();
 
   // Shared RGB/relay port selection (default None).
   void saveAccessoryPortUse(AccessoryPortUse use);

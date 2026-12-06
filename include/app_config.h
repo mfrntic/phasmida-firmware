@@ -73,6 +73,8 @@ constexpr const char* kNvsLightColor      = "light_color";  // uint32_t packed R
 constexpr const char* kNvsLightBrightness = "light_brt";    // uint8_t
 constexpr const char* kNvsLightCmdId      = "light_cmd";
 constexpr const char* kNvsLightLocalOverride = "light_lovr"; // bool: local OFF has priority over set-light
+constexpr const char* kNvsRgbLedCount     = "rgb_count";    // uint8_t, LEDs actually attached
+constexpr const char* kNvsRgbMaxCurrentA  = "rgb_max_a";    // float A, 0 = no limit
 
 // LED and probe pins are board specific.
 #if defined(PHASMIDA_TARGET_ATOMS3_LITE)
@@ -91,8 +93,17 @@ constexpr uint8_t  kRgbUnitLedCount     = 60;
 constexpr uint8_t kSoilMoistureAnalogPin   = 8;
 constexpr uint8_t kSoilMoistureDigitalPin  = 7;
 
+#if defined(PHASMIDA_ATOM_PORTABC)
+// Seated on the Atomic PortABC base (A130): PORT.B = G7/G8 (soil, as above),
+// PORT.C = yellow G5 / white G6. Relay units take their signal on the yellow
+// wire, so the relay and the RGB chain share G5 and PORT.C becomes a runtime
+// accessory port exactly like CoreS3 PORT.C (see kHasAccessoryPort). I2C moves
+// to PORT.A, see below.
+constexpr int8_t   kHeaterRelayPin      = 5;
+#else
 // Heater relay (M5Stack Mini 3A Relay Unit) — signal on header G6.
 constexpr int8_t   kHeaterRelayPin      = 6;
+#endif
 #else
 // CoreS3 + M5GO3 Bottom defaults.
 constexpr uint8_t  kM5Go3BottomLedPin   = 5;   // M5-Bus RGB signal → CoreS3 GPIO5
@@ -118,8 +129,9 @@ constexpr int8_t   kHeaterRelayPin      = 17;
 // When the RGB chain and the heater relay share a pin, only one of them can be
 // driven (FastLED would pull the relay signal LOW on every frame). The user
 // picks the accessory (`set-accessory-port` / CoreS3 Settings); it is stored in
-// NVS (kNvsAccessoryPortUse) and applied at boot. Targets with separate pins
-// drive both and ignore the setting.
+// NVS (kNvsAccessoryPortUse) and applied at boot. True on CoreS3 and on an
+// AtomS3 Lite built for the PortABC base; targets with separate pins drive
+// both and ignore the setting.
 constexpr bool kHasAccessoryPort = kHeaterRelayPin == static_cast<int8_t>(kRgbUnitLedPin);
 
 // Heater thermostat (both targets). The relay (Mini 3A Relay Unit) is
@@ -159,13 +171,31 @@ constexpr uint16_t kSoilMoistureMaxMv  = 3300;  // AOUT rail; upper bound for an
 // I2C bus pins — board specific.
 // CoreS3 PORT.A and the AtomS3 Lite Grove port use the same pins
 // (M5Unified ex_i2c: SDA=G2, SCL=G1). G38/G39 on AtomS3 is the internal bus.
+#if defined(PHASMIDA_ATOM_PORTABC)
+// PortABC base: I2C on PORT.A (yellow G38 = SDA, white G39 = SCL). M5Unified
+// claims these as the AtomS3 internal bus (empty on the Lite), so appBegin
+// releases it before the probes start Wire on them.
+constexpr uint8_t kI2cSda  = 38;
+constexpr uint8_t kI2cScl  = 39;
+constexpr bool    kReleaseInternalI2c = true;
+#else
 constexpr uint8_t kI2cSda  = 2;
 constexpr uint8_t kI2cScl  = 1;
+constexpr bool    kReleaseInternalI2c = false;
+#endif
 
 constexpr uint32_t kI2cFreq = 400000U;
 
 // DLight probe — M5Stack Unit DLight (BH1750FVI) on I2C
 constexpr uint8_t kDLightI2cAddr = 0x23;
+
+// External RGB chain current limit (set-config rgbMaxCurrentA). Estimate model
+// for WS2812B/SK6812: ~20 mA per fully driven colour channel (~60 mA white)
+// plus ~1 mA quiescent per LED. Settable limit range; 0 disables the limit.
+constexpr float kRgbLedChannelMa     = 20.0f;
+constexpr float kRgbLedIdleMa        = 1.0f;
+constexpr float kRgbMinCurrentLimitA = 0.1f;
+constexpr float kRgbMaxCurrentLimitA = 10.0f;
 
 // RGB Soft Hotplug Verification
 constexpr uint32_t kRgbVerifyCooldownMs          = 3000;   // min gap between sessions
