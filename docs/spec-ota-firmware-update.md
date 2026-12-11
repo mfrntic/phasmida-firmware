@@ -43,7 +43,7 @@ Each PlatformIO environment produces a different binary. The environment name is
 | P1 | `core_s3` | M5Stack CoreS3 | 16 MB | `default_16MB.csv` | 6.25 MB | ready, no partition change |
 | P1 | `atoms3_lite` | AtomS3 Lite | 8 MB | `default_8MB.csv` | 3.25 MB | ready, no partition change |
 | P1 | `atoms3_lite_portabc` | AtomS3 Lite on Atomic PortABC base | 8 MB | `default_8MB.csv` | 3.25 MB | ready, no partition change |
-| P2 | `timer_camera_f` | Timer Camera F | 4 MB | `default.csv` | 1.25 MB | needs work, see §10 |
+| P2 | `timer_camera_f` | Timer Camera F | 4 MB | `min_spiffs.csv` | 1.875 MB | ready after one USB flash, see §10 |
 
 `atoms3_lite` and `atoms3_lite_portabc` run on identical hardware but are **not**
 interchangeable: installing the wrong one silently remaps the ports. The backend must
@@ -271,7 +271,7 @@ Implementation (phase 3):
 - Before rebooting into the new image the old image stores `cmdId`, versions, download
   duration and the target slot label in NVS namespace `phasmida_ota` (kept across
   `factory-reset`).
-- At boot `otaBootCheck()` compares the record's slot with the running partition:
+- At boot `OtaService::begin()` compares the record's slot with the running partition:
   same slot → new image runs, `success` is published after it confirms itself;
   slot equals `esp_ota_get_last_invalid_partition()` → `rolled-back` (with
   `runningVersion`); otherwise the record is stale (e.g. USB reflash) and dropped.
@@ -393,24 +393,34 @@ Rules:
 
 ## 10. Timer Camera F (P2)
 
-Gaps compared to P1 targets:
+Status: implemented (phase 6). The camera uses the same `OtaService` / `OtaUpdater`
+code as the P1 targets (`src/shared/net/`), so command, events, signing, TLS and
+rollback rules are identical. Camera-specific points:
 
-1. **Flash size.** 4 MB with `default.csv` gives two 1.25 MB app slots. The camera
-   image is already **1,145,157 bytes (87 % of the slot)** as of 2026-12-11, leaving
-   ~160 KB for the OTA code, TLS validation and future features. A custom partition
-   table is needed (e.g. `min_spiffs.csv`, 1.9 MB slots). Changing the partition table requires
-   one last USB flash per camera — plan it before field deployment.
-2. **Command envelope.** `issuedAt` / `ttlMs` are not enforced and duplicates are not
-   re-ACKed (protocol §8, §11). The `firmware-update` handler must at least enforce the
-   TTL.
-3. **Status.** The camera publishes no `online` status / heartbeat, so the backend has
-   no `fwVersion` / `fwTarget` for it. It must publish `status: online` with these
-   fields on connect; this is also the rollback confirmation point (§6).
-4. **Timestamps.** Uses `millis()`; acceptable for events, the backend uses receive time.
-5. **Memory.** The camera stream and TLS download should not run together: stop
-   streaming (`stream-stop` path) before the download starts.
+1. **Partition table.** `default.csv` gave two 1.25 MB app slots; the image was
+   1,145,157 bytes (87 %) before OTA and 1,180,953 bytes with it. The camera now uses
+   `min_spiffs.csv`: two 1.875 MB slots (60 % used), 128 KB SPIFFS (unused). `nvs`,
+   `otadata` and `app0` keep their offsets, so Wi-Fi and camera settings survive.
+   **Each camera needs one USB flash** to get the new table; OTA cannot change it.
+   A camera still on the old table rejects images over 1.25 MB with `too_large`.
+2. **Command envelope.** `issuedAt` / `ttlMs` are now checked: both or neither
+   (`invalid_timing` otherwise), and `expired` once the clock is synced. Before the
+   first NTP sync the TTL cannot be checked and the command is accepted. Duplicates are
+   still ignored without an ACK resend.
+3. **Clock.** The camera now starts SNTP (`TimeSync`) after the first Wi-Fi connect;
+   `cmd/ack.ts` and `events.ts` are Unix epoch ms once synced, `millis()` before.
+4. **Status.** On every MQTT connect the camera publishes retained `status: online`
+   with `fwVersion`, `fwTarget`, `fwBuild`, `ip` and `streamEnabled`, and
+   `status: offline` with `reason: firmware-update` before rebooting into a new image.
+   There is still no periodic heartbeat.
+5. **Stream.** The WebSocket stream is paused when the download starts and resumed if
+   the update fails; `stream-start` is rejected with `ota_in_progress` meanwhile.
+6. **MQTT buffer** raised from 512 to 1024 B; a signed `firmware-update` is ~600 B.
+7. **Rollback.** The confirmation window starts at boot. States that block the loop
+   (Wi-Fi provisioning portal, `AUTH_FAILED` 60 s wait) delay it; a camera that never
+   confirms rolls back at its next reset.
 
-The command, events, signing and rollback rules are the same as for P1.
+Release tags for the camera use the `camera-vX.Y.Z` namespace (§3).
 
 ---
 
@@ -440,10 +450,10 @@ Run on every P1 target (and later on the camera):
 |---|---|---|
 | 1 | Build metadata: `fwTarget`, generated `fwVersion`/`fwBuild`, extended `status` (P1) — **done** (`tools/fw_version.py`, `include/fw_build.h`) | Backend knows what runs where |
 | 2 | `firmware-update` handler, HTTPS download, SHA-256, events, safe state (P1) — **done** (`OtaUpdater`, `tools/ota_send.py`) | Update by manual MQTT publish |
-| 3 | Rollback confirmation window, NVS result reporting (P1) — **done** (`OtaBoot`, `serviceOtaBoot`) | Safe against bad images |
+| 3 | Rollback confirmation window, NVS result reporting (P1) — **done** (`OtaBoot`, `OtaService`) | Safe against bad images |
 | 4 | Signing in CI + verification on device, HTTPS cert validation, broker ACL — **firmware done** (`ota_sign.py`, signature + TLS checks); broker ACL and CI signing pending outside this repo | Safe against forged images |
 | 5 | Backend registry, rollouts, portal UI | Operators update from the portal |
-| 6 | Timer Camera F (§10) | Camera in the same flow |
+| 6 | Timer Camera F (§10) — **done** (shared `OtaService`, `min_spiffs.csv`) | Camera in the same flow |
 
 Phases 1–3 can be tested end-to-end with `tools/ota_send.py`, which computes size and
 SHA-256, can serve the image from the developer PC, sends the command and follows ACK,

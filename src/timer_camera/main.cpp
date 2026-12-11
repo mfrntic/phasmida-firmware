@@ -1,8 +1,11 @@
 #include <Arduino.h>
+#include <WiFi.h>
 #include <camera_config.h>
 #include <DeviceIdentity.h>
 #include <net/WifiManager.h>
 #include <net/MqttClient.h>
+#include <net/OtaService.h>
+#include <net/TimeSync.h>
 #include <CameraConfigStore.h>
 #include <CameraManager.h>
 #include <WsCameraClient.h>
@@ -31,6 +34,10 @@ static WifiManager       g_wifi;
 static CameraManager     g_camera;
 static WsCameraClient    g_wsClient;
 static MqttClient        g_mqtt;
+static TimeSync          g_timeSync;
+static bool              g_timeSyncStarted = false;
+static OtaService        g_ota;
+static bool              g_streamWasEnabledBeforeOta = false;
 static FwState           g_state = FwState::BOOT;
 static bool              g_streamEnabled = true;
 static uint8_t           g_consecutiveDnsFailures = 0;
@@ -61,19 +68,26 @@ static void _markCmdIdSeen(const String& id) {
 
 // ─── Helper ──────────────────────────────────────────────────────────────────
 
+// Unix epoch ms once SNTP has synced, millis() before that.
+static uint64_t nowTs() {
+  return g_timeSync.isSynced() ? g_timeSync.unixEpochMs() : static_cast<uint64_t>(millis());
+}
+
 static bool publishCommandAck(const String& cmdId, const char* status,
                                const char* errorCode = nullptr,
-                               const char* resultJson = nullptr) {
+                               const char* resultJson = nullptr,
+                               const char* errorMessage = nullptr) {
   if (!g_mqtt.isConnected()) return false;
 
   JsonDocument ack;
   ack["cmdId"] = cmdId;
   ack["status"] = status;
-  ack["ts"] = millis();  // Use millis() since timer_camera doesn't have TimeSync
+  ack["ts"] = nowTs();
   ack["deviceType"] = CamConfig::kDeviceType;
 
   if (errorCode != nullptr) {
     ack["error"]["code"] = errorCode;
+    if (errorMessage != nullptr) ack["error"]["message"] = errorMessage;
   }
 
   if (resultJson != nullptr) {
@@ -122,6 +136,58 @@ static bool publishCameraQualityEvent(const String& cmdId,
   return ok;
 }
 
+static bool publishEvent(const char* type, const char* severity, const char* message,
+                         const String& detailsJson) {
+  if (!g_mqtt.isConnected()) return false;
+
+  JsonDocument event;
+  event["apiVersion"] = 1;
+  event["msgId"] = String(millis()) + "-" + String(static_cast<uint32_t>(esp_random()), HEX);
+  event["macaddress"] = g_identity.macDisplay();
+  event["deviceType"] = CamConfig::kDeviceType;
+  event["ts"] = nowTs();
+  event["type"] = type;
+  event["severity"] = severity;
+  event["message"] = message;
+  if (!detailsJson.isEmpty()) {
+    JsonDocument details;
+    deserializeJson(details, detailsJson);
+    event["details"] = details;
+  }
+
+  String payload;
+  serializeJson(event, payload);
+  bool ok = g_mqtt.publish(g_identity.eventsTopic(), payload, false);
+  Serial.printf("[MQTT] Event %s: %s\n", type, ok ? "ok" : "fail");
+  return ok;
+}
+
+// Retained status (protocol §6). Online carries the firmware identity, which
+// the backend needs to pick update images.
+static bool publishStatus(const char* state, const char* reason = nullptr) {
+  if (!g_mqtt.isConnected()) return false;
+
+  JsonDocument doc;
+  doc["deviceType"] = CamConfig::kDeviceType;
+  doc["state"] = state;
+  doc["ts"] = nowTs();
+  if (strcmp(state, "online") == 0) {
+    doc["fwVersion"] = CamConfig::kFwVersion;
+    doc["fwTarget"] = CamConfig::kFwTarget;
+    doc["fwBuild"] = CamConfig::kFwBuild;
+    doc["ip"] = WiFi.localIP().toString();
+    doc["streamEnabled"] = g_streamEnabled;
+  } else if (reason != nullptr) {
+    doc["reason"] = reason;
+  }
+
+  String payload;
+  serializeJson(doc, payload);
+  bool ok = g_mqtt.publish(g_identity.statusTopic(), payload, true);
+  Serial.printf("[MQTT] Status %s: %s\n", state, ok ? "ok" : "fail");
+  return ok;
+}
+
 static void handleMqttCommand(const String& topicStr, const String& payloadStr) {
   if (topicStr != g_identity.cmdTopic()) {
     Serial.printf("[MQTT] Ignoring msg on topic: %s\n", topicStr.c_str());
@@ -147,6 +213,37 @@ static void handleMqttCommand(const String& topicStr, const String& payloadStr) 
   if (_isCmdIdSeen(cmdId)) {
     Serial.printf("[MQTT] CMD dedup: %s (already processed)\n", cmdId.c_str());
     // You could re-publish the ACK here if needed
+    return;
+  }
+
+  // Expiry (protocol §8): issuedAt + ttlMs, both or neither. Enforced once the
+  // clock is synced; before that only the pairing is checked.
+  uint64_t issuedAt = cmd["issuedAt"] | 0ULL;
+  uint32_t ttlMs    = cmd["ttlMs"]    | 0U;
+  bool hasIssued = !cmd["issuedAt"].isNull();
+  bool hasTtl    = !cmd["ttlMs"].isNull();
+  if (hasIssued != hasTtl || (hasIssued && (issuedAt == 0 || ttlMs == 0))) {
+    publishCommandAck(cmdId, "rejected", "invalid_timing", nullptr,
+                      "Send both issuedAt and ttlMs (non-zero) or neither");
+    _markCmdIdSeen(cmdId);
+    return;
+  }
+  if (hasIssued && g_timeSync.isSynced() && g_timeSync.unixEpochMs() > issuedAt + ttlMs) {
+    publishCommandAck(cmdId, "expired");
+    _markCmdIdSeen(cmdId);
+    return;
+  }
+
+  if (type == "firmware-update") {
+    _markCmdIdSeen(cmdId);
+    g_ota.handleCommand(cmdId, cmd["params"]);
+    return;
+  }
+
+  if (type == "stream-start" && g_ota.busy()) {
+    publishCommandAck(cmdId, "rejected", "ota_in_progress", nullptr,
+                      "A firmware update is in progress");
+    _markCmdIdSeen(cmdId);
     return;
   }
 
@@ -385,10 +482,54 @@ void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.printf("\n[BOOT] Phasmida Camera Firmware %s (%s)\n", CamConfig::kFwBuild, CamConfig::kFwTarget);
+
+  OtaServiceHooks h;
+  h.mqttConnected = []() { return g_mqtt.isConnected(); };
+  h.clockSynced   = []() { return g_timeSync.isSynced(); };
+  h.publishEvent  = [](const char* type, const char* severity, const char* message,
+                       const String& details) {
+    return publishEvent(type, severity, message, details);
+  };
+  h.publishAck = [](const String& cmdId, const char* status, const char* code,
+                    const char* message, const String& result) {
+    publishCommandAck(cmdId, status, code, result.isEmpty() ? nullptr : result.c_str(), message);
+  };
+  // The stream and the TLS download should not compete for memory/bandwidth.
+  h.onDownloadStart = []() {
+    g_streamWasEnabledBeforeOta = g_streamEnabled;
+    if (g_streamEnabled) {
+      Serial.println("[OTA] Pausing stream for the download");
+      g_streamEnabled = false;
+      g_wsClient.disconnect();
+      g_state = FwState::STREAM_PAUSED;
+    }
+  };
+  h.onDownloadFailed = []() {
+    if (g_streamWasEnabledBeforeOta && !g_streamEnabled) {
+      Serial.println("[OTA] Update failed, resuming stream");
+      g_streamEnabled = true;
+      g_state = g_wifi.isConnected() ? FwState::CAMERA_INIT : FwState::WIFI_CONNECTING;
+    }
+    g_streamWasEnabledBeforeOta = false;
+  };
+  h.enterSafeState = [](const char* /*reason*/) { g_wsClient.disconnect(); };
+  h.beforeReboot = []() {
+    publishStatus("offline", "firmware-update");
+    uint32_t flushUntil = millis() + 300;  // let MQTT push the last messages
+    while ((int32_t)(millis() - flushUntil) < 0) {
+      g_mqtt.loop();
+      delay(10);
+    }
+  };
+  h.log = [](const String& line) { Serial.println(line); };
+  g_ota.begin(h, CamConfig::kFwVersion, CamConfig::kFwTarget);
   g_state = FwState::LOAD_CONFIG;
 }
 
 void loop() {
+  // Progress, reboot into a new image, boot confirmation / rollback.
+  g_ota.service();
+
   switch (g_state) {
 
     // ── LOAD_CONFIG ──────────────────────────────────────────────────────────
@@ -435,6 +576,10 @@ void loop() {
                          forceReconnect)) {
         g_identity.init();
         g_consecutiveDnsFailures = 0;
+        if (!g_timeSyncStarted) {
+          g_timeSync.begin();  // SNTP in the background: command TTL, TLS validity
+          g_timeSyncStarted = true;
+        }
         Serial.printf("[WIFI] Connected. MAC: %s  Slug: %s\n",
                       g_identity.macDisplay().c_str(),
                       g_identity.macSlug().c_str());
@@ -458,7 +603,7 @@ void loop() {
       mc.statusTopicForLwt = g_identity.statusTopic();
       mc.willPayload       = String("{\"state\":\"offline\",\"reason\":\"unexpected\",\"deviceType\":\"") + CamConfig::kDeviceType + "\"}";
       mc.keepAliveSec      = CamConfig::kMqttKeepAliveSec;
-      mc.bufferSize        = 512;
+      mc.bufferSize        = 1024;  // firmware-update commands are ~600 B
       Serial.printf("[MQTT] broker=%s:%d  clientId=%s  username=%s\n",
                     mc.host.c_str(), mc.port,
                     mc.clientId.c_str(), mc.username.c_str());
@@ -480,6 +625,7 @@ void loop() {
           g_consecutiveDnsFailures = 0;
           bool subOk = g_mqtt.subscribe(g_identity.cmdTopic(), CamConfig::kMqttQos);
           Serial.printf("[MQTT] Subscribe %s: %s\n", g_identity.cmdTopic().c_str(), subOk ? "ok" : "fail");
+          publishStatus("online");
         } else if (strcmp(event, "tcp_failed") == 0 || strcmp(event, "connect_failed") == 0) {
           g_consecutiveDnsFailures = 0;
         }

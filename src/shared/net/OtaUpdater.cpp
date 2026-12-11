@@ -10,7 +10,7 @@
 #include <Preferences.h>
 #include <memory>
 
-#include <app_config.h>
+#include <ota_config.h>
 #include <ota_trust.h>
 
 const char* otaStateName(OtaState state) {
@@ -135,7 +135,7 @@ bool OtaUpdater::start(const OtaRequest& req, const char*& error) {
     error = "too_large";
     return false;
   }
-  if (ESP.getMaxAllocHeap() < AppConfig::kOtaMinFreeHeapBytes) {
+  if (ESP.getMaxAllocHeap() < OtaConfig::kMinFreeHeapBytes) {
     error = "low_memory";
     return false;
   }
@@ -147,7 +147,7 @@ bool OtaUpdater::start(const OtaRequest& req, const char*& error) {
   _startedAt  = millis();
   _state      = OtaState::Downloading;
 
-  BaseType_t ok = xTaskCreatePinnedToCore(_taskEntry, "ota", AppConfig::kOtaTaskStackBytes,
+  BaseType_t ok = xTaskCreatePinnedToCore(_taskEntry, "ota", OtaConfig::kTaskStackBytes,
                                           this, 1, nullptr, tskNO_AFFINITY);
   if (ok != pdPASS) {
     _state = OtaState::Idle;
@@ -203,8 +203,8 @@ void OtaUpdater::_run() {
   }
 
   HTTPClient http;
-  http.setConnectTimeout(AppConfig::kOtaHttpTimeoutMs);
-  http.setTimeout(AppConfig::kOtaHttpTimeoutMs);
+  http.setConnectTimeout(OtaConfig::kHttpTimeoutMs);
+  http.setTimeout(OtaConfig::kHttpTimeoutMs);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   if (!http.begin(*client, _req.url)) {
     _fail("download_connect");
@@ -255,7 +255,7 @@ void OtaUpdater::_run() {
   const char* error   = nullptr;
 
   while (received < _req.size) {
-    if (millis() - _startedAt > AppConfig::kOtaMaxDurationMs) {
+    if (millis() - _startedAt > OtaConfig::kMaxDurationMs) {
       error = "download_timeout";
       break;
     }
@@ -265,7 +265,7 @@ void OtaUpdater::_run() {
         error = "size_mismatch";  // connection closed before `size` bytes
         break;
       }
-      if (millis() - lastDataAt > AppConfig::kOtaHttpTimeoutMs) {
+      if (millis() - lastDataAt > OtaConfig::kHttpTimeoutMs) {
         error = "download_timeout";
         break;
       }

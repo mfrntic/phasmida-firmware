@@ -23,7 +23,7 @@ Current firmware behavior:
 Time semantics:
 
 - `core_s3`: Unix epoch ms (`timestampMs`, `ts`) from `TimeSync`
-- `timer_camera_f`: `millis()` for `cmd/ack.ts` and `events.ts`
+- `timer_camera_f`: Unix epoch ms for `cmd/ack.ts` and `events.ts` once SNTP has synced, `millis()` before
 
 ---
 
@@ -142,12 +142,12 @@ Online example:
 }
 ```
 
-Firmware identity fields (online status only, `core_s3` / `atoms3_lite` family):
+Firmware identity fields (online status only, all targets):
 
 | Field | Meaning |
 |------|---------|
-| `fwVersion` | `X.Y.Z` for a release build (clean checkout of git tag `vX.Y.Z`), `X.Y.Z-dev` otherwise |
-| `fwTarget` | PlatformIO environment the image was built from: `core_s3`, `atoms3_lite`, `atoms3_lite_portabc` |
+| `fwVersion` | `X.Y.Z` for a release build (clean checkout of git tag `vX.Y.Z`, camera: `camera-vX.Y.Z`), `X.Y.Z-dev` otherwise |
+| `fwTarget` | PlatformIO environment the image was built from: `core_s3`, `atoms3_lite`, `atoms3_lite_portabc`, `timer_camera_f` |
 | `fwBuild` | `fwVersion` + git hash, e.g. `1.1.0-dev+g92f958c.dirty`; display only |
 
 Backend must select firmware images by `fwTarget`, not by `deviceType`: `atoms3_lite` and `atoms3_lite_portabc` share `deviceType: "atoms3_lite"` but need different images. Values are generated at build time by `tools/fw_version.py`. See `spec-ota-firmware-update.md`.
@@ -165,7 +165,7 @@ LWT payload (set at MQTT connect):
 Target-specific behavior:
 
 - `core_s3` publishes online status and 5-minute heartbeats
-- `timer_camera_f` currently sets LWT but does not publish periodic online heartbeats
+- `timer_camera_f` publishes online status (with firmware identity and `streamEnabled`) on every MQTT connect, but no periodic heartbeats
 
 ---
 
@@ -216,7 +216,7 @@ Envelope notes:
 - `core_s3` and `atoms3_lite`: `issuedAt` and `ttlMs` enable expiry enforcement when both are present
 - manual/test publishes may omit both `issuedAt` and `ttlMs`; firmware accepts them as non-expiring commands
 - sending only one of `issuedAt` / `ttlMs`, or sending zero values, is rejected with `invalid_timing`
-- `timer_camera_f`: `issuedAt`/`ttlMs` are currently not enforced
+- `timer_camera_f`: same pairing rule (`invalid_timing`); expiry is enforced once the clock is SNTP-synced, commands received before that are accepted
 
 ### Implemented commands by target
 
@@ -232,7 +232,7 @@ Envelope notes:
 | `force-light-on` | yes | no |
 | `start-rgb-verification` | yes | no |
 | `factory-reset` | yes | no |
-| `firmware-update` | yes, when built with a signing key | no |
+| `firmware-update` | yes, when built with a signing key | yes, when built with a signing key |
 | `stream-stop` | no | yes |
 | `stream-start` | no | yes |
 | `set-camera-quality` | no | yes |
@@ -318,7 +318,7 @@ Status values:
 Time field `ts`:
 
 - `core_s3`: Unix epoch ms
-- `timer_camera_f`: `millis()`
+- `timer_camera_f`: Unix epoch ms once synced, `millis()` before
 
 ---
 
