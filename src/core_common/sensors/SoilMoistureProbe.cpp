@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <driver/adc.h>
 #include <driver/gpio.h>
+#include <driver/rtc_io.h>
 #include <soc/soc_caps.h>
 
 namespace {
@@ -58,12 +59,31 @@ bool SoilMoistureProbe::detect() {
     // Not an ADC1 pin — no pull-down trick available, fall back to raw level.
     return analogRead(_analogPin) > kPresenceRawThreshold;
   }
+  // The ADC driver muxes the pad to the RTC domain (rtc_gpio_init), and on
+  // the ESP32-S3 the IO_MUX pull that gpio_pulldown_en() sets is then ignored
+  // — only the RTC_IO pull acts. With just the IO_MUX pull an empty PortABC
+  // PORT.B floated at ~270 mV and read as a probe. Set both, so it holds
+  // whichever domain owns the pad.
   gpio_num_t gpio = static_cast<gpio_num_t>(_analogPin);
+  const bool rtcPad = rtc_gpio_is_valid_gpio(gpio);
   gpio_pulldown_en(gpio);
-  delayMicroseconds(200);  // let the pad settle against the pull-down
-  int raw = adc1_get_raw(static_cast<adc1_channel_t>(channel));
+  if (rtcPad) rtc_gpio_pulldown_en(gpio);
+  delayMicroseconds(500);  // let the pad settle against the pull-down
+  int raw = 0;
+  for (int i = 0; i < 4; ++i) {
+    raw += adc1_get_raw(static_cast<adc1_channel_t>(channel));
+  }
+  raw /= 4;
+  if (rtcPad) rtc_gpio_pulldown_dis(gpio);
   gpio_pulldown_dis(gpio);
-  return raw > kPresenceRawThreshold;
+
+  const bool present = raw > kPresenceRawThreshold;
+  if (present != _lastPresent) {
+    Serial.printf("SOIL presence: %s (pull-down raw=%d, threshold=%d)\n",
+                  present ? "detected" : "absent", raw, kPresenceRawThreshold);
+    _lastPresent = present;
+  }
+  return present;
 }
 
 bool SoilMoistureProbe::init() {

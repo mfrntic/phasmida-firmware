@@ -42,6 +42,7 @@ class SoilMoistureProbe : public ISensorProbe {
   uint8_t  _digitalPin;
   uint16_t _lastRawValue;
   bool     _isInitialized;
+  bool     _lastPresent = false;  // for logging presence transitions only
   uint16_t _dryMv;
   uint16_t _wetMv;
 };
