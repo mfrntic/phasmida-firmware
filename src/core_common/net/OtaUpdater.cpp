@@ -5,10 +5,13 @@
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/base64.h>
 #include <Preferences.h>
 #include <memory>
 
 #include <app_config.h>
+#include <ota_trust.h>
 
 const char* otaStateName(OtaState state) {
   switch (state) {
@@ -68,6 +71,52 @@ bool OtaUpdater::isSha256Hex(const String& s) {
     if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
   }
   return true;
+}
+
+bool OtaUpdater::verifyManifestSignature(const String& target, const String& version,
+                                         uint32_t size, const String& sha256Hex,
+                                         const String& signatureB64, const char*& error) {
+  if (signatureB64.isEmpty()) {
+    error = "signature_missing";
+    return false;
+  }
+
+  uint8_t sig[MBEDTLS_ECDSA_MAX_LEN];
+  size_t  sigLen = 0;
+  if (signatureB64.length() > 4 * ((sizeof(sig) + 2) / 3) ||
+      mbedtls_base64_decode(sig, sizeof(sig), &sigLen,
+                            reinterpret_cast<const uint8_t*>(signatureB64.c_str()),
+                            signatureB64.length()) != 0) {
+    error = "signature_invalid";
+    return false;
+  }
+
+  String manifest = String("phasmida-ota-v1|") + target + "|" + version + "|" +
+                    String(size) + "|" + sha256Hex;
+  uint8_t digest[32];
+  mbedtls_sha256(reinterpret_cast<const uint8_t*>(manifest.c_str()), manifest.length(),
+                 digest, 0);
+
+  static const char* const kKeys[] = {PHASMIDA_OTA_PUBKEY_PEM, PHASMIDA_OTA_PUBKEY2_PEM};
+  bool anyKey = false;
+  for (const char* pem : kKeys) {
+    size_t len = strlen(pem);
+    if (len == 0) continue;
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    // PEM input must include the terminating NUL in its length.
+    if (mbedtls_pk_parse_public_key(&pk, reinterpret_cast<const uint8_t*>(pem), len + 1) != 0 ||
+        !mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECKEY)) {
+      mbedtls_pk_free(&pk);
+      continue;
+    }
+    anyKey = true;
+    int rc = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, digest, sizeof(digest), sig, sigLen);
+    mbedtls_pk_free(&pk);
+    if (rc == 0) return true;
+  }
+  error = anyKey ? "signature_invalid" : "signing_key_invalid";
+  return false;
 }
 
 uint32_t OtaUpdater::nextSlotSize() {
@@ -141,13 +190,13 @@ void OtaUpdater::_taskEntry(void* arg) {
 void OtaUpdater::_run() {
   const bool https = _req.url.startsWith("https://");
 
-  // Phase 2 (lab only): TLS without certificate validation. Certificate
-  // validation and image signatures are phase 4 of the spec and must land
-  // before OTA is enabled outside development builds.
+  // The image itself is authenticated by the signed manifest (checked before
+  // start()) and its SHA-256; TLS validation keeps the transfer private and
+  // stops a man in the middle from feeding garbage.
   std::unique_ptr<WiFiClient> client;
   if (https) {
     auto* secure = new WiFiClientSecure();
-    secure->setInsecure();
+    secure->setCACert(PHASMIDA_OTA_CA_PEM);
     client.reset(secure);
   } else {
     client.reset(new WiFiClient());

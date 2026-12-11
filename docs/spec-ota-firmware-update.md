@@ -141,7 +141,7 @@ Topic: `phasmida/{slug}/cmd`, QoS 1, standard envelope (protocol §8).
 | `url` | string | yes | `https://` only. Max 256 chars. |
 | `size` | integer | yes | Exact image size in bytes. Must fit the OTA slot. |
 | `sha256` | string | yes | Lowercase hex, 64 chars, over the whole image. |
-| `signature` | string | yes | Base64 signature over the raw 32-byte SHA-256 (see §7). |
+| `signature` | string | yes | Base64 DER ECDSA P-256 / SHA-256 signature over the manifest `phasmida-ota-v1\|<fwTarget>\|<version>\|<size>\|<sha256>` (see §7). |
 | `force` | bool | no | `true` allows installing the same or a lower version (downgrade / reinstall). Default `false`. |
 
 `ttlMs` covers delivery only: the device checks it on arrival, not during the
@@ -171,7 +171,11 @@ as for every other command) one of:
 | `busy` | an update is already running |
 | `pending_verify` | device is itself running an unconfirmed image (§6) |
 | `low_memory` | not enough free heap for TLS + download buffers |
-| `ota_disabled` | build does not accept updates (phases 2–3: only `PHASMIDA_OTA_DEV=1` builds do, see §12) |
+| `ota_disabled` | no signing public key compiled into this build (§7) |
+| `signature_missing` | `params.signature` absent or empty |
+| `signature_invalid` | signature does not verify against any compiled-in key |
+| `signing_key_invalid` | compiled-in key(s) could not be parsed (build error) |
+| `clock_not_synced` | `https` URL but the clock is not NTP-synced yet (certificate validity needs it) |
 | `task_failed` | the download task could not be created |
 
 The ACK means *accepted*, not *installed*. The outcome arrives as events (§5) and as
@@ -296,22 +300,30 @@ Required for this feature:
 
 | # | Control | Protects against |
 |---|---|---|
-| S1 | **Signed images.** CI signs the image's SHA-256 with an ECDSA P-256 private key kept outside the repo (CI secret / backend KMS). The public key is compiled into the firmware. The device verifies the signature (mbedTLS, already linked) before setting the boot partition. | forged command, compromised storage or broker |
-| S2 | **SHA-256 check** of the written image against `params.sha256` before the signature check. | corrupted download |
-| S3 | **HTTPS with certificate validation** for the download (CA bundle or pinned root for `fw.phasmida.eu`). No `setInsecure()` on this path. | tampering in transit, leaking which devices update |
+| S1 | **Signed manifests.** CI signs `phasmida-ota-v1\|<fwTarget>\|<version>\|<size>\|<sha256>` with an ECDSA P-256 private key kept outside the repo (CI secret / backend KMS). The public key is compiled into the firmware. The device verifies the signature against the command's own fields **before downloading** (mbedTLS), so target, version, size and hash are all authenticated. | forged command, compromised storage or broker, a signed image relabelled as another target/version |
+| S2 | **SHA-256 check** of the written image against the signed `params.sha256` before the slot is made bootable. | corrupted or substituted download |
+| S3 | **HTTPS with certificate validation** for the download against the root(s) in `include/ota_trust.h` (default ISRG Root X1, overridable with `PHASMIDA_OTA_CA_PEM`). Requires an NTP-synced clock. No `setInsecure()` on this path. | tampering in transit, leaking which devices update |
 | S4 | **Broker ACL:** only the backend user may publish to `phasmida/+/cmd`; devices may only subscribe to their own `cmd`. | other devices or clients sending commands |
 | S5 | **Downgrade guard:** `not_newer` unless `force: true`; the portal requires an explicit confirmation for `force`. | replaying an old, vulnerable signed image |
 
 S1 alone is enough to stop installation of foreign code; S3–S5 reduce exposure and
 should land together.
 
-Key handling:
+Key handling (`tools/ota_sign.py`, uses the `openssl` CLI):
 
-- Key pair generated once; private key never committed. `secrets.local.h` is **not**
-  used for it (it is a device-side file).
-- The public key lives in `include/ota_pubkey.h` (public, safe to commit).
-- Key rotation: firmware may hold up to two public keys; a release signed with the new
-  key is shipped first by an image signed with the old key that carries both.
+- `keygen --key <path>` creates the private key **outside the repository** (e.g.
+  `%USERPROFILE%/.phasmida/ota_signing_key.pem`; `*signing_key*.pem` is gitignored) and
+  prints the public key as a `PHASMIDA_OTA_PUBKEY_PEM` line.
+- The public key goes into `include/secrets.local.h`, like the device API keys: this is
+  a public repository, so each fleet operator builds with their own key. Without a key
+  the build rejects every update (`ota_disabled`).
+- `sign` (or `tools/ota_send.py --key`) signs a manifest; CI passes the private key via
+  the `OTA_SIGNING_KEY` environment variable / secret.
+- Key rotation: `PHASMIDA_OTA_PUBKEY2_PEM` is a second slot. Ship an image trusting old
+  and new key (signed with the old one), then sign later releases with the new key.
+
+S4 (broker ACL) and CI signing on release tags are configured outside this repository
+(broker / backend / CI); the firmware side does not depend on them.
 
 ---
 
@@ -409,7 +421,9 @@ Run on every P1 target (and later on the camera):
 1. Update N → N+1 from the portal; device reports `success`, new `fwVersion`.
 2. `fwTarget` mismatch (send `atoms3_lite` image to `atoms3_lite_portabc`) → `rejected`
    `target_mismatch`, flash untouched.
-3. Wrong `sha256` and wrong `signature` → `failed`, old image still running.
+3. Wrong `signature` (or signed for another version/target) → `rejected`
+   `signature_invalid`, nothing downloaded. Correctly signed manifest but a different
+   file at the URL → `failed` `sha256_mismatch`, old image still running.
 4. Image that never connects to MQTT (test build with wrong broker) → automatic
    rollback within 180 s, `rolled-back` reported by old image.
 5. Power cut during download → old image boots, `failed` / `aborted`.
@@ -427,7 +441,7 @@ Run on every P1 target (and later on the camera):
 | 1 | Build metadata: `fwTarget`, generated `fwVersion`/`fwBuild`, extended `status` (P1) — **done** (`tools/fw_version.py`, `include/fw_build.h`) | Backend knows what runs where |
 | 2 | `firmware-update` handler, HTTPS download, SHA-256, events, safe state (P1) — **done** (`OtaUpdater`, `tools/ota_send.py`) | Update by manual MQTT publish |
 | 3 | Rollback confirmation window, NVS result reporting (P1) — **done** (`OtaBoot`, `serviceOtaBoot`) | Safe against bad images |
-| 4 | Signing in CI + verification on device, HTTPS cert validation, broker ACL | Safe against forged images |
+| 4 | Signing in CI + verification on device, HTTPS cert validation, broker ACL — **firmware done** (`ota_sign.py`, signature + TLS checks); broker ACL and CI signing pending outside this repo | Safe against forged images |
 | 5 | Backend registry, rollouts, portal UI | Operators update from the portal |
 | 6 | Timer Camera F (§10) | Camera in the same flow |
 
@@ -435,19 +449,19 @@ Phases 1–3 can be tested end-to-end with `tools/ota_send.py`, which computes s
 SHA-256, can serve the image from the developer PC, sends the command and follows ACK,
 progress and the reboot.
 
-### Development builds (phases 2–3)
+### Enabling OTA in a build
 
-Until phase 4 lands, only builds compiled with `PHASMIDA_OTA_DEV=1` accept
-`firmware-update`; every other build answers `rejected` / `ota_disabled`. Development
-builds additionally:
+1. `python tools/ota_sign.py keygen --key $env:USERPROFILE/.phasmida/ota_signing_key.pem`
+2. Paste the printed `#define PHASMIDA_OTA_PUBKEY_PEM ...` line into
+   `include/secrets.local.h` and build.
 
-- accept `http://` URLs (lab server on the LAN), not only `https://`;
-- use TLS without certificate validation for `https://`;
-- accept `signature` but do not verify it (it is optional until phase 4).
+Every build with a key accepts signed `https://` updates. Development builds
+(`PHASMIDA_OTA_DEV=1`) additionally accept plain `http://` URLs, e.g. a lab server on
+the LAN; the signature and SHA-256 checks are the same.
 
 ```powershell
 $env:PLATFORMIO_BUILD_FLAGS="-DPHASMIDA_OTA_DEV=1"; pio run -e core_s3
-python tools/ota_send.py --slug aabbccddeeff --target core_s3 --serve --force
+python tools/ota_send.py --slug aabbccddeeff --target core_s3 --serve --force --key $env:USERPROFILE/.phasmida/ota_signing_key.pem
 ```
 
 Implementation notes (phase 2):

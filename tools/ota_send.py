@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Send a `firmware-update` MQTT command and follow the update.
 
-Lab tool for docs/spec-ota-firmware-update.md, phase 2. The device must run a
-development build (PHASMIDA_OTA_DEV=1); release builds reject the command with
-`ota_disabled`.
+Lab tool for docs/spec-ota-firmware-update.md. The device must have the signing
+public key compiled in (PHASMIDA_OTA_PUBKEY_PEM, see tools/ota_sign.py), and
+--serve (plain http) needs a development build (PHASMIDA_OTA_DEV=1). The command
+is signed with --key or $OTA_SIGNING_KEY.
 
 Typical use, serving the freshly built image from this PC over the LAN:
 
     $env:PLATFORMIO_BUILD_FLAGS="-DPHASMIDA_OTA_DEV=1"
     pio run -e core_s3
-    python tools/ota_send.py --slug aabbccddeeff --target core_s3 --serve --force
+    python tools/ota_send.py --slug aabbccddeeff --target core_s3 --serve --force \
+        --key $env:USERPROFILE/.phasmida/ota_signing_key.pem
 
 --serve starts an HTTP server on this machine for the image only, so the device
 must reach this PC on --serve-port. Without --serve, pass --url where the image
@@ -36,6 +38,9 @@ import sys
 import threading
 import time
 import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ota_sign  # noqa: E402
 
 try:
     import paho.mqtt.client as mqtt
@@ -65,6 +70,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--serve-ip", default=None, help="LAN IP the device should use (default: auto)")
     p.add_argument("--serve-port", type=int, default=8070)
     p.add_argument("--force", action="store_true", help="Allow same or older version")
+    p.add_argument("--key", default=None, help="Signing private key (default: $OTA_SIGNING_KEY)")
     p.add_argument("--ttl-ms", type=int, default=300000, help="Command delivery TTL")
     p.add_argument("--timeout", type=float, default=600.0, help="Seconds to follow the update")
     return p.parse_args()
@@ -153,6 +159,12 @@ def main() -> int:
     }
     if args.force:
         params["force"] = True
+    try:
+        with ota_sign.KeyFile(args.key) as key:
+            params["signature"] = ota_sign.sign_manifest(key, args.target, version, len(data), sha256)
+    except RuntimeError as e:
+        print(f"Signing failed: {e}")
+        return 2
 
     cmd_id = str(uuid.uuid4())
     payload = {

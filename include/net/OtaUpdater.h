@@ -65,6 +65,14 @@ class OtaUpdater {
   static int  compareVersions(const String& a, const String& b, bool& ok);
   static bool isSha256Hex(const String& s);
 
+  // Checks params.signature (base64 DER ECDSA P-256 / SHA-256) over the
+  // manifest "phasmida-ota-v1|<target>|<version>|<size>|<sha256hex>" against
+  // each compiled-in public key. On false `error` is "signature_missing",
+  // "signature_invalid" or "signing_key_invalid".
+  static bool verifyManifestSignature(const String& target, const String& version,
+                                      uint32_t size, const String& sha256Hex,
+                                      const String& signatureB64, const char*& error);
+
  private:
   static void _taskEntry(void* arg);
   void        _run();

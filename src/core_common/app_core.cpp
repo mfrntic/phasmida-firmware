@@ -504,7 +504,7 @@ bool captureSoilCalibrationPoint(bool wet, uint16_t& capturedMv, const char*& er
 void handleFirmwareUpdateCommand(const String& cmdId, JsonVariantConst params) {
   if (!AppConfig::kOtaEnabled) {
     publishCommandAck(cmdId, "rejected", "ota_disabled",
-                      "This build does not accept firmware updates");
+                      "No firmware signing key in this build");
     return;
   }
   if (g_ota.busy()) {
@@ -524,17 +524,23 @@ void handleFirmwareUpdateCommand(const String& cmdId, JsonVariantConst params) {
   uint32_t size    = params["size"]     | 0U;
   bool     force   = params["force"]    | false;
 
-  // Development builds may fetch over plain http from a lab server; the
-  // SHA-256 check still applies.
+  String   signature = params["signature"] | "";
+
+  // Development builds may fetch over plain http from a lab server; signature
+  // and SHA-256 checks still apply.
+  bool https = url.startsWith("https://");
   bool urlOk = url.length() <= AppConfig::kOtaMaxUrlLength &&
-               (url.startsWith("https://") || url.startsWith("http://"));
+               (https || (AppConfig::kOtaAllowHttp && url.startsWith("http://")));
   bool versionOk = false;
   int  cmp = OtaUpdater::compareVersions(version, AppConfig::kFwVersion, versionOk);
   if (!urlOk || size == 0 || !OtaUpdater::isSha256Hex(sha256) || !versionOk ||
       !params["size"].is<uint32_t>()) {
     publishCommandAck(cmdId, "rejected", "invalid_params",
-                      "Need fwTarget, version X.Y.Z, http(s) url <= 256 chars, size > 0, "
-                      "sha256 as 64 lowercase hex chars");
+                      AppConfig::kOtaAllowHttp
+                        ? "Need fwTarget, version X.Y.Z, http(s) url <= 256 chars, size > 0, "
+                          "sha256 as 64 lowercase hex chars"
+                        : "Need fwTarget, version X.Y.Z, https url <= 256 chars, size > 0, "
+                          "sha256 as 64 lowercase hex chars");
     return;
   }
   if (target != AppConfig::kFwTarget) {
@@ -551,8 +557,20 @@ void handleFirmwareUpdateCommand(const String& cmdId, JsonVariantConst params) {
     publishCommandAck(cmdId, "rejected", "not_newer", msg);
     return;
   }
-  if (!params["signature"].isNull()) {
-    logLine("OTA: signature present but not verified yet (spec phase 4)");
+  // Authenticates target, version, size and hash before anything is fetched.
+  const char* sigError = nullptr;
+  if (!OtaUpdater::verifyManifestSignature(target, version, size, sha256, signature, sigError)) {
+    publishCommandAck(cmdId, "rejected", sigError,
+                      strcmp(sigError, "signature_missing") == 0
+                        ? "params.signature is required"
+                        : "Signature does not match a trusted firmware signing key");
+    return;
+  }
+  // Certificate validity periods need a real clock.
+  if (https && !g_timeSync.isSynced()) {
+    publishCommandAck(cmdId, "rejected", "clock_not_synced",
+                      "Clock not synced yet; needed to validate the server certificate");
+    return;
   }
 
   OtaRequest req;

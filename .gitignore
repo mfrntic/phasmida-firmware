@@ -17,3 +17,5 @@ _bmad-output/
 *.pyc
 
 .agents
+# Firmware signing keys (tools/ota_sign.py) - never commit private keys
+*signing_key*.pem

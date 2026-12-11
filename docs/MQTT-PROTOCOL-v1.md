@@ -232,7 +232,7 @@ Envelope notes:
 | `force-light-on` | yes | no |
 | `start-rgb-verification` | yes | no |
 | `factory-reset` | yes | no |
-| `firmware-update` | dev builds (`PHASMIDA_OTA_DEV=1`) | no |
+| `firmware-update` | yes, when built with a signing key | no |
 | `stream-stop` | no | yes |
 | `stream-start` | no | yes |
 | `set-camera-quality` | no | yes |
@@ -382,6 +382,10 @@ Current target-specific duplicate handling:
 - TLS path on `8883` exists, but current implementation does not validate certificates
 - Device auth is username/password per device
 - mTLS is not implemented
+- `firmware-update` does not rely on MQTT security: every command carries an ECDSA
+  signature over target, version, size and SHA-256 that the device checks against a
+  compiled-in public key, and https downloads validate the server certificate
+  (`spec-ota-firmware-update.md` §7)
 
 ---
 

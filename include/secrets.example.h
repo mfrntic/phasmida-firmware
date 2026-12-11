@@ -26,3 +26,15 @@
 #ifndef PHASMIDA_CAM_DEVICE_API_KEY
 #define PHASMIDA_CAM_DEVICE_API_KEY ""
 #endif
+
+// Firmware update signing (docs/spec-ota-firmware-update.md §7). Public key(s)
+// in PEM, as printed by `python tools/ota_sign.py keygen` / `pubkey`. Without a
+// key the device rejects firmware-update with `ota_disabled`. The second slot
+// is for key rotation: ship an image trusting both keys before switching.
+#ifndef PHASMIDA_OTA_PUBKEY_PEM
+#define PHASMIDA_OTA_PUBKEY_PEM ""
+#endif
+
+#ifndef PHASMIDA_OTA_PUBKEY2_PEM
+#define PHASMIDA_OTA_PUBKEY2_PEM ""
+#endif

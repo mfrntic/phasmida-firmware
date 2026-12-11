@@ -50,15 +50,19 @@ constexpr const char* kFwVersion = PHASMIDA_FW_VERSION;  // tools/fw_version.py
 constexpr const char* kFwTarget  = PHASMIDA_FW_TARGET;   // PlatformIO env name
 constexpr const char* kFwBuild   = PHASMIDA_FW_BUILD;    // version + git hash
 
-// Remote firmware update (docs/spec-ota-firmware-update.md). Until image
-// signatures and TLS certificate validation land (spec phase 4), the
-// `firmware-update` command is only honoured by development builds:
+// Remote firmware update (docs/spec-ota-firmware-update.md).
+// `firmware-update` is accepted only when a signing public key is compiled in
+// (PHASMIDA_OTA_PUBKEY_PEM in secrets.local.h, see tools/ota_sign.py); every
+// command must carry a valid signature. https downloads validate the server
+// certificate against include/ota_trust.h.
+// Development builds (lab only) additionally accept plain http:// URLs:
 //   $env:PLATFORMIO_BUILD_FLAGS="-DPHASMIDA_OTA_DEV=1"; pio run -e core_s3
-// Development builds also accept http:// URLs and skip TLS validation.
+constexpr bool kOtaEnabled = sizeof(PHASMIDA_OTA_PUBKEY_PEM) > 1 ||
+                             sizeof(PHASMIDA_OTA_PUBKEY2_PEM) > 1;
 #if defined(PHASMIDA_OTA_DEV) && PHASMIDA_OTA_DEV
-constexpr bool kOtaEnabled = true;
+constexpr bool kOtaAllowHttp = true;
 #else
-constexpr bool kOtaEnabled = false;
+constexpr bool kOtaAllowHttp = false;
 #endif
 constexpr uint32_t kOtaHttpTimeoutMs     = 15000;            // connect / no-data timeout
 constexpr uint32_t kOtaMaxDurationMs     = 5UL * 60UL * 1000UL;  // whole download
