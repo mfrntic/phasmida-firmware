@@ -159,9 +159,10 @@ Accepted:
   "result": { "state": "accepted", "fromVersion": "1.0.3", "toVersion": "1.1.0" } }
 ```
 
-Rejected — `status: "rejected"`, `result.reason` one of:
+Rejected — `status: "rejected"`, `error.code` (with a human-readable `error.message`,
+as for every other command) one of:
 
-| `reason` | When |
+| `error.code` | When |
 |---|---|
 | `target_mismatch` | `params.fwTarget` ≠ device `fwTarget` |
 | `not_newer` | `version` ≤ running version and `force` is not `true` |
@@ -170,6 +171,8 @@ Rejected — `status: "rejected"`, `result.reason` one of:
 | `busy` | an update is already running |
 | `pending_verify` | device is itself running an unconfirmed image (§6) |
 | `low_memory` | not enough free heap for TLS + download buffers |
+| `ota_disabled` | build does not accept updates (phases 2–3: only `PHASMIDA_OTA_DEV=1` builds do, see §12) |
+| `task_failed` | the download task could not be created |
 
 The ACK means *accepted*, not *installed*. The outcome arrives as events (§5) and as
 the new `fwVersion` in `status`.
@@ -218,9 +221,10 @@ Topic: `phasmida/{slug}/events`, standard event envelope (protocol §7).
 | `failed` | **old** image, update stopped before reboot | error |
 | `rolled-back` | **old** image, after the bootloader reverted a new image that never confirmed | error |
 
-For `failed`, `details.error` is one of: `download_http_<code>`, `download_timeout`,
-`tls_error`, `size_mismatch`, `sha256_mismatch`, `signature_invalid`, `flash_write`,
-`aborted`.
+For `failed`, `details.error` is one of: `download_http_<code>`, `download_connect`,
+`download_timeout`, `tls_error`, `size_mismatch`, `sha256_mismatch`, `image_invalid`
+(ESP-IDF image check failed), `set_boot_failed`, `signature_invalid`, `flash_write`,
+`low_memory`, `aborted`.
 
 To report `success` / `rolled-back` after the reboot, the device stores the pending
 update (`cmdId`, `fromVersion`, `toVersion`, start time) in NVS before rebooting and
@@ -398,14 +402,42 @@ Run on every P1 target (and later on the camera):
 | Phase | Scope | Result |
 |---|---|---|
 | 1 | Build metadata: `fwTarget`, generated `fwVersion`/`fwBuild`, extended `status` (P1) — **done** (`tools/fw_version.py`, `include/fw_build.h`) | Backend knows what runs where |
-| 2 | `firmware-update` handler, HTTPS download, SHA-256, events, safe state (P1) | Update by manual MQTT publish |
+| 2 | `firmware-update` handler, HTTPS download, SHA-256, events, safe state (P1) — **done** (`OtaUpdater`, `tools/ota_send.py`) | Update by manual MQTT publish |
 | 3 | Rollback confirmation window, NVS result reporting (P1) | Safe against bad images |
 | 4 | Signing in CI + verification on device, HTTPS cert validation, broker ACL | Safe against forged images |
 | 5 | Backend registry, rollouts, portal UI | Operators update from the portal |
 | 6 | Timer Camera F (§10) | Camera in the same flow |
 
-Phases 1–3 can be tested end-to-end by publishing the command by hand with
-`mosquitto_pub`. **Phase 4 must be complete before OTA is enabled on devices outside
+Phases 1–3 can be tested end-to-end with `tools/ota_send.py`, which computes size and
+SHA-256, can serve the image from the developer PC, sends the command and follows ACK,
+progress and the reboot.
+
+### Development builds (phases 2–3)
+
+Until phase 4 lands, only builds compiled with `PHASMIDA_OTA_DEV=1` accept
+`firmware-update`; every other build answers `rejected` / `ota_disabled`. Development
+builds additionally:
+
+- accept `http://` URLs (lab server on the LAN), not only `https://`;
+- use TLS without certificate validation for `https://`;
+- accept `signature` but do not verify it (it is optional until phase 4).
+
+```powershell
+$env:PLATFORMIO_BUILD_FLAGS="-DPHASMIDA_OTA_DEV=1"; pio run -e core_s3
+python tools/ota_send.py --slug aabbccddeeff --target core_s3 --serve --force
+```
+
+Implementation notes (phase 2):
+
+- The download runs in its own FreeRTOS task (`OtaUpdater`); the main loop keeps MQTT
+  keepalive, the heater thermostat and the UI running and publishes the events.
+- The image is written with `OTA_WITH_SEQUENTIAL_WRITES` (erase as it goes) and hashed
+  while streaming; `esp_ota_end()` checks the image structure, then the slot is made
+  bootable. Nothing is made bootable unless both checks pass.
+- `reboot`, `factory-reset`, Wi-Fi reset and accessory-port changes are refused while an
+  update runs.
+- The `success` / `rolled-back` results need the NVS record from phase 3; until then the
+  backend sees success as the new `fwVersion` in `status` after the reboot. **Phase 4 must be complete before OTA is enabled on devices outside
 the lab.**
 
 ---

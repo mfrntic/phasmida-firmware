@@ -13,6 +13,7 @@
 #include <net/TimeSync.h>
 #include <net/WifiManager.h>
 #include <net/MqttClient.h>
+#include <net/OtaUpdater.h>
 
 #include <sensors/SensorReading.h>
 #include <sensors/ProbeRegistry.h>
@@ -40,6 +41,7 @@ LedManager           g_ledMgr;
 RgbVerificationManager g_rgbVerification;
 HeaterController     g_heater;
 AccessoryPortUse     g_accessoryPortUse = AccessoryPortUse::None;
+OtaUpdater           g_ota;
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
@@ -51,6 +53,11 @@ uint32_t g_lastStatusHeartbeatAt = 0;
 uint32_t g_lastWifiReconnectAt   = 0;
 bool     g_wifiReconnectPending  = false;  // non-blocking reconnect in progress
 bool     g_ntpSyncLogged         = false;
+
+// OTA progress reporting (serviceOta): last reported state / percent.
+OtaState g_otaReportedState   = OtaState::Idle;
+uint8_t  g_otaReportedPct     = 0;
+uint32_t g_otaLastProgressAt  = 0;
 
 // Saved UI hooks (filled by the calling main.cpp)
 AppUiHooks g_hooks;
@@ -484,6 +491,175 @@ bool captureSoilCalibrationPoint(bool wet, uint16_t& capturedMv, const char*& er
 
 // ── MQTT command handler ───────────────────────────────────────────────────────
 
+// ── Firmware update (OTA) ─────────────────────────────────────────────────────
+
+void handleFirmwareUpdateCommand(const String& cmdId, JsonVariantConst params) {
+  if (!AppConfig::kOtaEnabled) {
+    publishCommandAck(cmdId, "rejected", "ota_disabled",
+                      "This build does not accept firmware updates");
+    return;
+  }
+  if (g_ota.busy()) {
+    publishCommandAck(cmdId, "rejected", "busy", "A firmware update is already in progress");
+    return;
+  }
+
+  String   target  = params["fwTarget"] | "";
+  String   version = params["version"]  | "";
+  String   url     = params["url"]      | "";
+  String   sha256  = params["sha256"]   | "";
+  uint32_t size    = params["size"]     | 0U;
+  bool     force   = params["force"]    | false;
+
+  // Development builds may fetch over plain http from a lab server; the
+  // SHA-256 check still applies.
+  bool urlOk = url.length() <= AppConfig::kOtaMaxUrlLength &&
+               (url.startsWith("https://") || url.startsWith("http://"));
+  bool versionOk = false;
+  int  cmp = OtaUpdater::compareVersions(version, AppConfig::kFwVersion, versionOk);
+  if (!urlOk || size == 0 || !OtaUpdater::isSha256Hex(sha256) || !versionOk ||
+      !params["size"].is<uint32_t>()) {
+    publishCommandAck(cmdId, "rejected", "invalid_params",
+                      "Need fwTarget, version X.Y.Z, http(s) url <= 256 chars, size > 0, "
+                      "sha256 as 64 lowercase hex chars");
+    return;
+  }
+  if (target != AppConfig::kFwTarget) {
+    char msg[96];
+    snprintf(msg, sizeof(msg), "Image is for %s, this device runs %s",
+             target.c_str(), AppConfig::kFwTarget);
+    publishCommandAck(cmdId, "rejected", "target_mismatch", msg);
+    return;
+  }
+  if (cmp <= 0 && !force) {
+    char msg[96];
+    snprintf(msg, sizeof(msg), "%s is not newer than running %s (use force)",
+             version.c_str(), AppConfig::kFwVersion);
+    publishCommandAck(cmdId, "rejected", "not_newer", msg);
+    return;
+  }
+  if (!params["signature"].isNull()) {
+    logLine("OTA: signature present but not verified yet (spec phase 4)");
+  }
+
+  OtaRequest req;
+  req.cmdId     = cmdId;
+  req.url       = url;
+  req.version   = version;
+  req.sha256Hex = sha256;
+  req.size      = size;
+
+  const char* error = nullptr;
+  if (!g_ota.start(req, error)) {
+    char msg[96];
+    if (strcmp(error, "too_large") == 0) {
+      snprintf(msg, sizeof(msg), "Image %u B does not fit the %u B OTA slot",
+               static_cast<unsigned>(size), static_cast<unsigned>(OtaUpdater::nextSlotSize()));
+    } else if (strcmp(error, "low_memory") == 0) {
+      snprintf(msg, sizeof(msg), "Largest free heap block %u B, need %u B",
+               static_cast<unsigned>(ESP.getMaxAllocHeap()),
+               static_cast<unsigned>(AppConfig::kOtaMinFreeHeapBytes));
+    } else {
+      strlcpy(msg, "Could not start the update", sizeof(msg));
+    }
+    publishCommandAck(cmdId, "rejected", error, msg);
+    return;
+  }
+
+  logf("OTA: %s -> %s from %s (%u B)", AppConfig::kFwVersion, version.c_str(),
+       url.c_str(), static_cast<unsigned>(size));
+  g_otaReportedState  = OtaState::Idle;
+  g_otaReportedPct    = 0;
+  g_otaLastProgressAt = 0;
+
+  JsonDocument result;
+  result["state"]       = "accepted";
+  result["fromVersion"] = AppConfig::kFwVersion;
+  result["toVersion"]   = version;
+  publishCommandAck(cmdId, "ok", nullptr, nullptr, toJson(result).c_str());
+}
+
+void publishOtaProgress(const OtaSnapshot& snap, const char* phase) {
+  uint8_t pct = snap.total ? static_cast<uint8_t>((uint64_t)snap.bytes * 100 / snap.total) : 0;
+  JsonDocument details;
+  details["cmdId"]   = g_ota.request().cmdId;
+  details["phase"]   = phase;
+  details["percent"] = pct;
+  details["bytes"]   = snap.bytes;
+  details["total"]   = snap.total;
+  publishEvent("ota-progress", "info", phase, toJson(details).c_str());
+  g_otaReportedPct    = pct;
+  g_otaLastProgressAt = millis();
+}
+
+// Polls the download task: progress events while downloading, the failure
+// result, or the reboot into the new image.
+void serviceOta() {
+  OtaSnapshot snap = g_ota.snapshot();
+  if (snap.state == OtaState::Idle) return;
+
+  bool entered = snap.state != g_otaReportedState;
+  g_otaReportedState = snap.state;
+
+  switch (snap.state) {
+    case OtaState::Idle:
+      return;
+
+    case OtaState::Downloading: {
+      uint8_t pct = snap.total ? static_cast<uint8_t>((uint64_t)snap.bytes * 100 / snap.total) : 0;
+      if (entered ||
+          (pct >= g_otaReportedPct + AppConfig::kOtaProgressStepPct &&
+           millis() - g_otaLastProgressAt >= AppConfig::kOtaProgressMinGapMs)) {
+        logf("OTA: downloading %u%% (%u/%u B)", pct,
+             static_cast<unsigned>(snap.bytes), static_cast<unsigned>(snap.total));
+        publishOtaProgress(snap, "downloading");
+      }
+      return;
+    }
+
+    case OtaState::Verifying:
+      if (entered) {
+        logLine("OTA: verifying image");
+        publishOtaProgress(snap, "verifying");
+      }
+      return;
+
+    case OtaState::Failed: {
+      logf("OTA: failed (%s) after %u ms", snap.error, static_cast<unsigned>(snap.durationMs));
+      JsonDocument details;
+      details["cmdId"]       = g_ota.request().cmdId;
+      details["result"]      = "failed";
+      details["error"]       = snap.error;
+      details["fromVersion"] = AppConfig::kFwVersion;
+      details["toVersion"]   = g_ota.request().version;
+      details["durationMs"]  = snap.durationMs;
+      publishEvent("ota-result", "error", "failed", toJson(details).c_str());
+      g_ota.reset();
+      g_otaReportedState = OtaState::Idle;
+      return;
+    }
+
+    case OtaState::ReadyToReboot: {
+      logf("OTA: image %s installed in %u ms, rebooting",
+           g_ota.request().version.c_str(), static_cast<unsigned>(snap.durationMs));
+      publishOtaProgress(snap, "rebooting");
+      // Actuators to a safe state; the heater resumes from its saved config
+      // after boot like on any restart.
+      g_heater.forceOff("ota-reboot");
+      g_ledMgr.setRgbUnitOff();
+      g_ledMgr.setOff();
+      publishStatus("offline", "firmware-update");
+      uint32_t flushUntil = millis() + 300;  // let MQTT push the last messages
+      while ((int32_t)(millis() - flushUntil) < 0) {
+        g_mqtt.loop();
+        delay(10);
+      }
+      ESP.restart();
+      return;
+    }
+  }
+}
+
 void handleMqttCommand(const String& topicStr, const String& payloadStr) {
   if (topicStr != g_identity.cmdTopic()) {
     logf("MQTT msg ignored on %s", topicStr.c_str());
@@ -532,6 +708,17 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
     publishCommandAck(cmdId, ok ? "ok" : "error",
                       ok ? nullptr : "telemetry_failed",
                       ok ? nullptr : "Telemetry publish failed");
+    return;
+  }
+
+  if ((type == "reboot" || type == "factory-reset") && g_ota.busy()) {
+    publishCommandAck(cmdId, "rejected", "ota_in_progress",
+                      "A firmware update is in progress");
+    return;
+  }
+
+  if (type == "firmware-update") {
+    handleFirmwareUpdateCommand(cmdId, cmd["params"]);
     return;
   }
 
@@ -1261,6 +1448,10 @@ ConfigStore& appGetConfigStore() {
 }
 
 void appRequestWifiReset(const char* source) {
+  if (g_ota.busy()) {
+    logf("WiFi reset (%s) ignored: firmware update in progress", source ? source : "?");
+    return;
+  }
   logf("WiFi reset requested (%s); rebooting into provisioning", source ? source : "?");
   g_configStore.clearWifi();
   delay(100);
@@ -1281,6 +1472,10 @@ bool appRgbUnitEnabled() {
 
 void appSetAccessoryPortUse(AccessoryPortUse use, const char* source) {
   if (!AppConfig::kHasAccessoryPort || use == g_accessoryPortUse) return;
+  if (g_ota.busy()) {
+    logf("Accessory port change (%s) ignored: firmware update in progress", source);
+    return;
+  }
   logf("Accessory port -> %s (%s); rebooting to apply",
        accessoryPortUseName(use), source);
   g_configStore.saveAccessoryPortUse(use);
@@ -1349,6 +1544,7 @@ void appUpdate() {
   }
 
   serviceHeater();
+  serviceOta();
 
   g_ledMgr.service(g_mqtt.isConnected());
   if (g_ledMgr.consumeWatchdogTrip()) {

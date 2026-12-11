@@ -45,6 +45,10 @@ class HeaterController {
   // Returns true when the relay state changed during this call.
   bool service(uint32_t nowMs, bool hasTemp, float tempC);
 
+  // Switch the relay off right now, outside the thermostat (e.g. before an
+  // OTA reboot). The next service() re-evaluates normally.
+  void forceOff(const char* reason);
+
   bool        relayOn() const { return _relayOn; }
   // Why the relay is in its current state: "manual", "below-threshold",
   // "above-threshold", "in-band", "no-sensor", "hard-max", "not-evaluated".

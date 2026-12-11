@@ -232,6 +232,7 @@ Envelope notes:
 | `force-light-on` | yes | no |
 | `start-rgb-verification` | yes | no |
 | `factory-reset` | yes | no |
+| `firmware-update` | dev builds (`PHASMIDA_OTA_DEV=1`) | no |
 | `stream-stop` | no | yes |
 | `stream-start` | no | yes |
 | `set-camera-quality` | no | yes |
@@ -279,6 +280,12 @@ Reserved (not implemented):
 - `firmware-update`
 
 ---
+
+### `firmware-update`
+
+Remote firmware update. Full contract (params, rejection codes, `ota-progress` /
+`ota-result` events, rollback, security) in `spec-ota-firmware-update.md`.
+While an update runs, `reboot` and `factory-reset` are rejected with `ota_in_progress`.
 
 ## 9. Command ACK
 

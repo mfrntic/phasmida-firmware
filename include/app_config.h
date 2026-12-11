@@ -50,6 +50,24 @@ constexpr const char* kFwVersion = PHASMIDA_FW_VERSION;  // tools/fw_version.py
 constexpr const char* kFwTarget  = PHASMIDA_FW_TARGET;   // PlatformIO env name
 constexpr const char* kFwBuild   = PHASMIDA_FW_BUILD;    // version + git hash
 
+// Remote firmware update (docs/spec-ota-firmware-update.md). Until image
+// signatures and TLS certificate validation land (spec phase 4), the
+// `firmware-update` command is only honoured by development builds:
+//   $env:PLATFORMIO_BUILD_FLAGS="-DPHASMIDA_OTA_DEV=1"; pio run -e core_s3
+// Development builds also accept http:// URLs and skip TLS validation.
+#if defined(PHASMIDA_OTA_DEV) && PHASMIDA_OTA_DEV
+constexpr bool kOtaEnabled = true;
+#else
+constexpr bool kOtaEnabled = false;
+#endif
+constexpr uint32_t kOtaHttpTimeoutMs     = 15000;            // connect / no-data timeout
+constexpr uint32_t kOtaMaxDurationMs     = 5UL * 60UL * 1000UL;  // whole download
+constexpr uint32_t kOtaMinFreeHeapBytes  = 45000;            // largest free block for TLS
+constexpr uint32_t kOtaTaskStackBytes    = 12288;
+constexpr uint32_t kOtaProgressMinGapMs  = 2000;
+constexpr uint8_t  kOtaProgressStepPct   = 10;
+constexpr size_t   kOtaMaxUrlLength      = 256;
+
 // Bootstrap defaults used only when values are missing in NVS.
 constexpr const char* kDefaultWifiSsid = "";
 constexpr const char* kDefaultWifiPassword = "";

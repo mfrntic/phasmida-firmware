@@ -58,6 +58,12 @@ void HeaterController::_drive(bool on) {
   digitalWrite(_pin, (on == _activeHigh) ? HIGH : LOW);
 }
 
+void HeaterController::forceOff(const char* reason) {
+  _drive(false);
+  _reason    = reason;
+  _forceEval = true;
+}
+
 bool HeaterController::service(uint32_t nowMs, bool hasTemp, float tempC) {
   if (_pin < 0) return false;
 
