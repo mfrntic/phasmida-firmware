@@ -8,6 +8,10 @@
 #endif
 #include "secrets.example.h"
 
+// Used only when the build has no camera-v* release tag (see tools/fw_version.py).
+#define PHASMIDA_FW_FALLBACK_VERSION "1.3.0"
+#include "fw_build.h"
+
 namespace CamConfig {
 
 // ── WiFi ─────────────────────────────────────────────────────────────────────
@@ -93,6 +97,8 @@ constexpr uint8_t kDefaultVFlip = 1;                             // bool 0/1, cu
 constexpr uint8_t kDefaultHMirror = 0;                           // bool 0/1, disable L/R mirror by default
 
 // ── Misc ─────────────────────────────────────────────────────────────────────
-constexpr const char* kFwVersion = "1.3.0";
+constexpr const char* kFwVersion = PHASMIDA_FW_VERSION;  // tools/fw_version.py
+constexpr const char* kFwTarget  = PHASMIDA_FW_TARGET;
+constexpr const char* kFwBuild   = PHASMIDA_FW_BUILD;
 
 }  // namespace CamConfig

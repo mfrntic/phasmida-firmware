@@ -310,6 +310,8 @@ bool publishStatus(const char* state, const char* reason) {
 
   if (strcmp(state, "online") == 0) {
     doc["fwVersion"] = AppConfig::kFwVersion;
+    doc["fwTarget"] = AppConfig::kFwTarget;
+    doc["fwBuild"] = AppConfig::kFwBuild;
     doc["ip"] = WiFi.localIP().toString();
   } else if (reason != nullptr) {
     doc["reason"] = reason;
@@ -1040,6 +1042,7 @@ void appBegin(const AppUiHooks& hooks) {
 
   uint32_t bootStep = 0;
   bootLog(bootStep, "Device starting");
+  bootLog(bootStep, String("Firmware ") + AppConfig::kFwBuild + " (" + AppConfig::kFwTarget + ")");
   bootLog(bootStep, "Initializing identity and MQTT topics");
   g_identity.init();
   bootLog(bootStep, "Identity and MQTT topics initialized");

@@ -136,9 +136,21 @@ Online example:
   "state": "online",
   "ts": 1735000000000,
   "fwVersion": "1.0.3",
+  "fwTarget": "core_s3",
+  "fwBuild": "1.0.3+g92f958c",
   "ip": "192.168.1.42"
 }
 ```
+
+Firmware identity fields (online status only, `core_s3` / `atoms3_lite` family):
+
+| Field | Meaning |
+|------|---------|
+| `fwVersion` | `X.Y.Z` for a release build (clean checkout of git tag `vX.Y.Z`), `X.Y.Z-dev` otherwise |
+| `fwTarget` | PlatformIO environment the image was built from: `core_s3`, `atoms3_lite`, `atoms3_lite_portabc` |
+| `fwBuild` | `fwVersion` + git hash, e.g. `1.1.0-dev+g92f958c.dirty`; display only |
+
+Backend must select firmware images by `fwTarget`, not by `deviceType`: `atoms3_lite` and `atoms3_lite_portabc` share `deviceType: "atoms3_lite"` but need different images. Values are generated at build time by `tools/fw_version.py`. See `spec-ota-firmware-update.md`.
 
 LWT payload (set at MQTT connect):
 

@@ -384,7 +384,7 @@ static void parseWsUrl(const String& url,
 void setup() {
   Serial.begin(115200);
   delay(500);
-  Serial.printf("\n[BOOT] Phasmida Camera Firmware %s\n", CamConfig::kFwVersion);
+  Serial.printf("\n[BOOT] Phasmida Camera Firmware %s (%s)\n", CamConfig::kFwBuild, CamConfig::kFwTarget);
   g_state = FwState::LOAD_CONFIG;
 }
 

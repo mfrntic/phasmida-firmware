@@ -7,6 +7,10 @@
 #endif
 #include "secrets.example.h"
 
+// Used only when the build has no release tag (see tools/fw_version.py).
+#define PHASMIDA_FW_FALLBACK_VERSION "1.0.0"
+#include "fw_build.h"
+
 namespace AppConfig {
 
 constexpr uint32_t kTelemetryIntervalMs = 30000;
@@ -42,7 +46,9 @@ constexpr const char* kDeviceType = "core_s3";
 constexpr const char* kCoreDeviceApiKey = PHASMIDA_CORE_DEVICE_API_KEY;
 constexpr const char* kDeviceType = "core";
 #endif
-constexpr const char* kFwVersion = "1.0.0";
+constexpr const char* kFwVersion = PHASMIDA_FW_VERSION;  // tools/fw_version.py
+constexpr const char* kFwTarget  = PHASMIDA_FW_TARGET;   // PlatformIO env name
+constexpr const char* kFwBuild   = PHASMIDA_FW_BUILD;    // version + git hash
 
 // Bootstrap defaults used only when values are missing in NVS.
 constexpr const char* kDefaultWifiSsid = "";
