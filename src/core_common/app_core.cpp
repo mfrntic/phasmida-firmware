@@ -8,6 +8,7 @@
 #include <ArduinoJson.h>
 #include <app_config.h>
 #include <DeviceIdentity.h>
+#include <DeviceSetup.h>
 #include <stdarg.h>
 
 #include <net/TimeSync.h>
@@ -43,6 +44,7 @@ RgbVerificationManager g_rgbVerification;
 HeaterController     g_heater;
 AccessoryPortUse     g_accessoryPortUse = AccessoryPortUse::None;
 OtaUpdater           g_ota;
+DeviceSetup          g_setup;  // device API key / pairing (DeviceSetup.cpp)
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
@@ -1184,6 +1186,7 @@ void handleMqttCommand(const String& topicStr, const String& payloadStr) {
     publishStatus("offline", "factory-reset");
     delay(100);
     g_configStore.clear();
+    g_setup.clear();  // device key + pairing code: re-pair after reset
     ESP.restart();
     return;
   }
@@ -1352,20 +1355,24 @@ void appBegin(const AppUiHooks& hooks) {
   bootLog(bootStep, "Loading runtime config from NVS");
   g_configStore.loadDefaults();
 
-  if (AppConfig::kEnableWifiProvisioning && !g_configStore.hasWifiCredentials()) {
-    bootLog(bootStep, "No WiFi credentials in NVS; entering provisioning mode");
-    String newSsid;
-    String newPassword;
-    String apName = provisioningApName();
-    logf("WiFi provisioning AP started: '%s'", apName.c_str());
-    bool provisioned = g_wifi.startProvisioning(apName, AppConfig::kProvisioningApPassword, newSsid, newPassword);
-    if (provisioned) {
-      g_configStore.setWifi(newSsid, newPassword);
-      logf("WiFi provisioning completed: SSID='%s'", newSsid.c_str());
-    } else {
-      logLine("WiFi provisioning failed or aborted");
-    }
+  // Device API key from NVS; setup portal (Wi-Fi + pairing code) if needed.
+  {
+    DeviceSetup::Deps d;
+    d.identity = &g_identity;
+    d.config   = &g_configStore;
+    d.wifi     = &g_wifi;
+    d.mqtt     = &g_mqtt;
+    d.time     = &g_timeSync;
+    d.led      = &g_ledMgr;
+    d.log      = [](const String& line) { logLine(line); };
+    d.otaBusy  = []() { return g_ota.busy(); };
+    d.onStateChange = [](DeviceSetupState s, const String& detail) {
+      if (g_hooks.onSetupStateChange) g_hooks.onSetupStateChange(s, detail);
+    };
+    d.apName   = provisioningApName();
+    g_setup.begin(d);
   }
+  g_setup.runBootPortal(g_otaPendingVerify);
 
   g_runtimeCfg = g_configStore.load();
   g_telemetryIntervalMs = g_runtimeCfg.telemetryIntervalMs;
@@ -1439,12 +1446,10 @@ void appBegin(const AppUiHooks& hooks) {
            apName.c_str(), static_cast<unsigned long>(AppConfig::kProvisioningFallbackPortalSec));
       String newSsid;
       String newPassword;
-      if (g_wifi.startProvisioning(apName, AppConfig::kProvisioningApPassword, newSsid, newPassword,
-                                   AppConfig::kProvisioningFallbackPortalSec)) {
-        g_configStore.setWifi(newSsid, newPassword);
+      if (g_setup.openPortal(AppConfig::kProvisioningFallbackPortalSec,
+                             "The saved Wi-Fi network is not reachable.", &newSsid, &newPassword)) {
         g_runtimeCfg.wifiSsid     = newSsid;
         g_runtimeCfg.wifiPassword = newPassword;
-        logf("WiFi provisioning completed: SSID='%s'", newSsid.c_str());
       } else {
         logLine("WiFi: fallback portal closed without new credentials; retrying saved network");
       }
@@ -1479,7 +1484,7 @@ void appBegin(const AppUiHooks& hooks) {
     mc.port              = g_runtimeCfg.mqttPort;
     mc.clientId          = g_identity.mqttClientId();
     mc.username          = g_identity.macSlug();
-    mc.password          = AppConfig::kCoreDeviceApiKey;
+    mc.password          = g_setup.apiKey();
     logf("MQTT auth diag: username='%s' key_len=%u", mc.username.c_str(), static_cast<unsigned>(mc.password.length()));
     mc.statusTopicForLwt = g_identity.statusTopic();
     mc.willPayload       = String("{\"state\":\"offline\",\"ts\":0,\"reason\":\"unexpected\",\"deviceType\":\"") + AppConfig::kDeviceType + "\"}";
@@ -1490,7 +1495,9 @@ void appBegin(const AppUiHooks& hooks) {
   g_mqtt.onMessage(handleMqttCommand);
   g_mqtt.onStatusChange([](const char* e, const char* d) {
     logf("MQTT: %s %s", e, d ? d : "");
+    if (strcmp(e, "connect_failed") == 0) g_setup.onMqttConnectFailed(d);
     if (strcmp(e, "connected") == 0) {
+      g_setup.onMqttConnected();
       bool subOk = g_mqtt.subscribe(g_identity.cmdTopic(), AppConfig::kMqttQos);
       logf("MQTT: subscribe %s => %s", g_identity.cmdTopic().c_str(), subOk ? "ok" : "fail");
       if (g_ledMgr.rgbUnitEnabled()) restorePersistedLightIfValid();
@@ -1500,7 +1507,14 @@ void appBegin(const AppUiHooks& hooks) {
   });
   bootLog(bootStep, "MQTT client configured");
 
-  if (wifiOk) {
+  if (wifiOk && g_setup.enrollWanted()) {
+    bootLog(bootStep, "Starting device enrollment");
+    g_setup.service();
+  }
+
+  if (!g_setup.hasApiKey()) {
+    bootLog(bootStep, "Skipping MQTT connect (no device key)");
+  } else if (wifiOk) {
     bootLog(bootStep, "Starting MQTT connection phase");
     logLine("--- MQTT CONNECT PHASE ---");
     bool mqttOk = g_mqtt.connect();
@@ -1562,6 +1576,22 @@ void appRequestWifiReset(const char* source) {
   g_configStore.clearWifi();
   delay(100);
   ESP.restart();
+}
+
+void appRequestSetupPortal(const char* source) {
+  if (g_ota.busy()) {
+    logf("Setup portal (%s) ignored: firmware update in progress", source ? source : "?");
+    return;
+  }
+  logf("Setup portal requested (%s); rebooting", source ? source : "?");
+  g_setup.requestPortalOnNextBoot();
+  if (g_mqtt.isConnected()) publishStatus("offline", "setup");
+  delay(100);
+  ESP.restart();
+}
+
+DeviceSetupState appGetSetupState() {
+  return g_setup.state();
 }
 
 bool appCaptureSoilCalibrationPoint(bool wet, uint16_t& capturedMv, const char*& error) {
@@ -1632,7 +1662,8 @@ void appUpdate() {
     logf("NTP: clock synced, ts=%llu", g_timeSync.unixEpochMs());
   }
 
-  g_mqtt.loop();
+  g_setup.service();
+  if (g_setup.hasApiKey()) g_mqtt.loop();  // no key: wait for pairing
 
   g_probes.service();
 

@@ -40,9 +40,16 @@ void setup() {
   };
   hooks.onLoop = []() {
     // The only button doubles as the WiFi reset: hold it to re-provision.
+    // While the device key is missing or refused (LED blinking red/magenta)
+    // the hold keeps the saved WiFi and opens the setup portal for the
+    // pairing code instead.
     if (AppConfig::kEnableWifiProvisioning &&
         M5.BtnA.pressedFor(AppConfig::kWifiResetButtonHoldMs)) {
-      appRequestWifiReset("long button press");
+      if (deviceSetupNeedsUser(appGetSetupState())) {
+        appRequestSetupPortal("long button press");
+      } else {
+        appRequestWifiReset("long button press");
+      }
     }
     if (g_rgbVerifyPending && M5.BtnA.wasClicked()) {
       Serial.println("rgb.verify.user.confirmed.button");

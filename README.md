@@ -73,7 +73,7 @@ Here's the part that usually takes weeks of backend work — **and it's already 
 This firmware ships pre-wired to talk to the **Phasmida Smart Cloud API**. The API *and* the frontend dashboard are **completely ready to use**, so you can go from "box of parts on the desk" to "live charts on your phone" in a single afternoon.
 
 - 🚀 **No backend to build** — telemetry endpoint, storage, auth and charts are all hosted
-- 🆓 **Free API key** — generate one from your account and paste it into `secrets.local.h`
+- 🆓 **No keys in the firmware** — add the device in your account, then type its pairing code into the device's Wi-Fi setup portal; the device fetches its key by itself
 - 📊 **Live dashboard** — historical graphs, current readings, multi-device overview
 - 🌍 **Access from anywhere** — open your terrarium dashboard from any browser
 
@@ -113,24 +113,31 @@ Optional but recommended:
 Copy-Item include\secrets.example.h include\secrets.local.h
 ```
 
-3. Edit `include\secrets.local.h` and set private values (never commit this file):
+3. Edit `include\secrets.local.h` for private values (never commit this file). CoreS3 /
+   AtomS3 need no API key in the build: on first boot the Wi-Fi setup portal
+   (`Phasmida-Setup-XXXX`, password `phasmida123`) asks for Wi-Fi and the device's
+   **pairing code**, and the device enrolls itself (see
+   [`docs/MQTT-PROTOCOL-v1.md`](docs/MQTT-PROTOCOL-v1.md) §3.1). The key macros remain
+   as a development fallback and for the Timer Camera:
 
 ```c
 #pragma once
 
-#define PHASMIDA_CORE_DEVICE_API_KEY "<core-device-api-key>"
-#define PHASMIDA_CORE_S3_DEVICE_API_KEY "<core-s3-device-api-key>"            // optional, falls back to PHASMIDA_CORE_DEVICE_API_KEY
-#define PHASMIDA_ATOMS3_LITE_DEVICE_API_KEY "<atoms3-lite-device-api-key>"    // optional, falls back to PHASMIDA_CORE_DEVICE_API_KEY
+#define PHASMIDA_CORE_S3_DEVICE_API_KEY "<core-s3-device-api-key>"            // optional dev fallback
+#define PHASMIDA_ATOMS3_LITE_DEVICE_API_KEY "<atoms3-lite-device-api-key>"    // optional dev fallback
 
 #define PHASMIDA_CAM_DEVICE_API_KEY "<camera-device-api-key>"
 ```
+
+   Builds meant for other devices (releases, OTA images) must leave the CoreS3/AtomS3
+   key macros empty.
 
 4. Build firmware.
 
 ## First-time setup checklist
 
 1. Verify `platformio.ini` COM ports for your machine.
-2. Confirm `include\secrets.local.h` is present and contains valid API keys.
+2. Confirm `include\secrets.local.h` is present (CoreS3/AtomS3 keys optional, see above).
 3. Build at least one target (`core_s3` or `timer_camera_f`).
 4. Flash and open serial monitor to confirm clean boot.
 
@@ -193,7 +200,7 @@ Notes:
 
 - `include\secrets.local.h` is intentionally gitignored and machine-local.
 - Runtime values in NVS may override some defaults after device provisioning.
-- For manual hardcoding per core target, use `PHASMIDA_CORE_S3_DEVICE_API_KEY` and `PHASMIDA_ATOMS3_LITE_DEVICE_API_KEY`.
+- CoreS3/AtomS3 device keys live in NVS (namespace `phasmida_id`, enrolled with the pairing code). `PHASMIDA_CORE_S3_DEVICE_API_KEY` / `PHASMIDA_ATOMS3_LITE_DEVICE_API_KEY` are only used while NVS holds no key.
 
 ## MQTT and protocol
 

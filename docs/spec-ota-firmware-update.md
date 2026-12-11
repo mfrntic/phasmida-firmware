@@ -284,6 +284,11 @@ Known edge cases:
   port change, provisioning portal that reboots — rolls back to the old image.
 - A Wi-Fi or broker outage longer than the window after an update rolls back a good
   image; the operator retries.
+- Updating a device whose firmware predates enrollment (key compiled in, nothing in
+  NVS) with a keyless image: the new image has no key, never reaches the broker and
+  rolls back after the window. Such devices need one USB flash of enrollment-capable
+  firmware first (`MQTT-PROTOCOL-v1.md` §3.3). An unconfirmed image never opens the
+  setup portal, so it cannot block past the window.
 - Updating *from* a phase 2 image: it writes no record, so the new image sends no
   `ota-result`; the backend sees the new `fwVersion` in `status`.
 
@@ -314,8 +319,12 @@ Key handling (`tools/ota_sign.py`, uses the `openssl` CLI):
 - `keygen --key <path>` creates the private key **outside the repository** (e.g.
   `%USERPROFILE%/.phasmida/ota_signing_key.pem`; `*signing_key*.pem` is gitignored) and
   prints the public key as a `PHASMIDA_OTA_PUBKEY_PEM` line.
-- The public key goes into `include/secrets.local.h`, like the device API keys: this is
-  a public repository, so each fleet operator builds with their own key. Without a key
+- The public key goes into `include/secrets.local.h`: this is a public repository, so
+  each fleet operator builds with their own key. Device API keys are no longer part
+  of the image: devices enroll at runtime with their pairing code and keep the key in
+  NVS (`MQTT-PROTOCOL-v1.md` §3.1), so one signed image per `fwTarget` serves every
+  device and can be published. Release builds must leave the
+  `PHASMIDA_*_DEVICE_API_KEY` macros empty. Without a key
   the build rejects every update (`ota_disabled`).
 - `sign` (or `tools/ota_send.py --key`) signs a manifest; CI passes the private key via
   the `OTA_SIGNING_KEY` environment variable / secret.

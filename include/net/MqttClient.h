@@ -35,6 +35,14 @@ public:
   bool publish(const String& topic, const String& payload, bool retained = false);
   bool subscribe(const String& topic, uint8_t qos = 1);
 
+  // Replaces the password used by the next connect (e.g. after enrollment).
+  void setPassword(const String& password);
+  // Lower bound for the delay between reconnect attempts (0 = none); used to
+  // slow down retries while the broker keeps refusing the credentials.
+  void setMinReconnectDelay(uint32_t ms);
+  // Lets the next loop() try to connect right away.
+  void reconnectSoon();
+
   void onMessage(MessageCallback cb);
   void onStatusChange(StatusCallback cb);
 
@@ -45,6 +53,7 @@ private:
   MqttConfig      _cfg;
   uint32_t        _reconnectDelayMs = 0;
   uint32_t        _nextReconnectAt  = 0;
+  uint32_t        _minReconnectDelayMs = 0;
   MessageCallback _onMessage;
   StatusCallback  _onStatusChange;
 

@@ -35,7 +35,13 @@ constexpr uint8_t kMqttQos = 1;
 
 constexpr int kApiVersion = 1;
 
-// Compile-time credentials — username is MAC slug (runtime), password is API key.
+// MQTT credentials: username = MAC slug, password = device API key. The key is
+// obtained at runtime with the pairing code typed into the setup portal
+// (POST kEnrollUrl) and kept in NVS (DeviceCredentials, namespace
+// "phasmida_id"), so release images carry no key. kCoreDeviceApiKey is only a
+// development fallback from include/secrets.local.h, used while NVS holds no
+// key; once the broker accepts it, it is copied into NVS. Release/CI builds
+// leave it empty.
 #if defined(PHASMIDA_TARGET_ATOMS3_LITE)
 constexpr const char* kCoreDeviceApiKey = PHASMIDA_ATOMS3_LITE_DEVICE_API_KEY;
 constexpr const char* kDeviceType = "atoms3_lite";
@@ -74,6 +80,24 @@ constexpr size_t   kOtaMaxUrlLength      = 256;
 // A new image must reach the MQTT broker within this window after boot or the
 // previous image is restored (spec §6).
 constexpr uint32_t kOtaConfirmWindowMs   = 180000;
+
+// Device enrollment (docs/MQTT-PROTOCOL-v1.md §3.1). https only; the server
+// certificate is validated against include/ota_trust.h, so the clock must be
+// NTP-synced. PHASMIDA_OTA_DEV builds also accept an http:// URL (lab only).
+constexpr const char* kEnrollUrl = PHASMIDA_ENROLL_URL;
+constexpr uint32_t kEnrollHttpTimeoutMs      = 15000;
+constexpr uint32_t kEnrollRetryBaseMs        = 30000;             // transient failure backoff start
+constexpr uint32_t kEnrollRetryMaxMs         = 10UL * 60UL * 1000UL;
+constexpr uint32_t kEnrollRateLimitDefaultMs = 10UL * 60UL * 1000UL;  // 429 without Retry-After
+constexpr uint32_t kEnrollRateLimitMinMs     = 60000;
+// Setup portal opened at boot when Wi-Fi is saved but there is no API key (or
+// on request): closes after this long so local control (thermostat) resumes.
+constexpr uint32_t kSetupPortalSec           = 600;
+// Broker refused the credentials (CONNACK 4/5) this many times in a row: the
+// device reports "key rejected", tries one re-enrollment with the stored
+// pairing code and slows MQTT retries down to kMqttAuthRejectedRetryMs.
+constexpr uint8_t  kMqttAuthFailLimit        = 4;
+constexpr uint32_t kMqttAuthRejectedRetryMs  = 15UL * 60UL * 1000UL;
 
 // Bootstrap defaults used only when values are missing in NVS.
 constexpr const char* kDefaultWifiSsid = "";

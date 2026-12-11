@@ -20,6 +20,7 @@
 #include <ui/splash_logo.h>
 #include <ui/RgbVerificationScreen.h>
 #include <ui/RgbLightScreen.h>
+#include <ui/SetupNoticeScreen.h>
 
 #include "../core_common/app_core.h"
 
@@ -51,6 +52,50 @@ SoilMoistureProbe g_soilMoistureProbe(&g_soilMoistureScreen);
 DLightProbe       g_dlightProbe(&g_dlightScreen);
 
 RgbVerificationScreen g_rgbVerificationScreen;
+SetupNoticeScreen     g_setupNoticeScreen;
+
+// Device setup notice (no key / pairing rejected / key refused). Shown as a
+// transient screen once the boot carousel is up.
+DeviceSetupState g_setupState   = DeviceSetupState::Ok;
+String           g_setupDetail;
+bool             g_setupDirty   = false;
+bool             g_setupShown   = false;
+bool             g_bootDone     = false;
+
+void serviceSetupNotice() {
+  if (g_setupShown && !g_screenMgr.isTransientActive()) g_setupShown = false;  // swiped away
+  if (!g_bootDone || !g_setupDirty) return;
+
+  if (g_setupState == DeviceSetupState::Ok || g_setupState == DeviceSetupState::SetupPortal) {
+    g_setupDirty = false;
+    if (g_setupShown) {
+      g_setupShown = false;
+      g_screenMgr.dismissTransient();
+    }
+    return;
+  }
+
+  const char* title = "Device setup";
+  uint16_t accent   = TFT_YELLOW;
+  switch (g_setupState) {
+    case DeviceSetupState::NeedsPairing:    title = "Pairing needed";     accent = TFT_RED;     break;
+    case DeviceSetupState::PairingRejected: title = "Pairing failed";     accent = TFT_RED;     break;
+    case DeviceSetupState::BrokerRejected:  title = "Device key refused"; accent = TFT_MAGENTA; break;
+    case DeviceSetupState::RateLimited:     title = "Pairing: wait";      accent = TFT_YELLOW;  break;
+    case DeviceSetupState::EnrollRetry:     title = "Pairing: retrying";  accent = TFT_YELLOW;  break;
+    default:                                title = "Pairing...";         accent = TFT_YELLOW;  break;
+  }
+  g_setupNoticeScreen.setNotice(title, g_setupDetail, accent, deviceSetupNeedsUser(g_setupState));
+  if (g_setupShown) {
+    g_setupNoticeScreen.draw();
+  } else if (g_screenMgr.isTransientActive()) {
+    return;  // e.g. RGB verification prompt: show after it closes
+  } else {
+    g_screenMgr.showTransient(&g_setupNoticeScreen);
+    g_setupShown = true;
+  }
+  g_setupDirty = false;
+}
 // app_core owns LedManager / ConfigStore; the screen only keeps references.
 RgbLightScreen        g_rgbLightScreen(appGetLedManager(), appGetConfigStore());
 
@@ -81,6 +126,9 @@ void setup() {
     g_settingsScreen.setWifiConfiguredCallback([]() {
       return appGetConfigStore().hasWifiCredentials();
     });
+    g_setupNoticeScreen.setOpenPortalCallback([]() {
+      appRequestSetupPortal("setup notice screen");
+    });
     g_settingsScreen.setWifiResetCallback([]() {
       appRequestWifiReset("settings screen");
     });
@@ -89,6 +137,12 @@ void setup() {
         []() { return appGetAccessoryPortUse(); },
         [](AccessoryPortUse use) { appSetAccessoryPortUse(use, "settings screen"); });
     }
+  };
+
+  hooks.onSetupStateChange = [](DeviceSetupState state, const String& detail) {
+    g_setupState  = state;
+    g_setupDetail = detail;
+    g_setupDirty  = true;
   };
 
   hooks.onBootLogLine = [](const String& line) {
@@ -135,6 +189,10 @@ void setup() {
 
   hooks.onRgbVerifyStart = [](const String& sessionId, uint32_t confirmWindowMs, uint32_t startMs) {
     g_rgbVerificationScreen.setSession(sessionId, confirmWindowMs, startMs);
+    if (g_setupShown) {
+      g_setupShown = false;  // replaced; shown again afterwards
+      g_setupDirty = true;
+    }
     g_screenMgr.showTransient(&g_rgbVerificationScreen);
     Serial.printf("rgb.verify.prompt.shown %s\n", sessionId.c_str());
   };
@@ -146,12 +204,14 @@ void setup() {
   hooks.onBootComplete = []() {
     // Animated transition from BootLogScreen to the first carousel screen.
     g_screenMgr.transitionFromBoot();
+    g_bootDone = true;
   };
 
   hooks.onLoop = []() {
     g_screenMgr.handleTouch();
     g_screenMgr.handleButtons();
     g_screenMgr.update();
+    serviceSetupNotice();
   };
 
   appBegin(hooks);

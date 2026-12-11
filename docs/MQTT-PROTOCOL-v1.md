@@ -65,7 +65,95 @@ Each device has its own MQTT credentials.
 Rules:
 
 - Single `clientId` session behavior follows broker defaults.
-- On auth failures, firmware uses reconnect backoff.
+- On auth failures, firmware uses reconnect backoff (see §3.2).
+
+### 3.1 Obtaining the device key (enrollment)
+
+The API key is **not compiled into the firmware** (`core_s3`, `atoms3_lite`,
+`atoms3_lite_portabc`): one image per `fwTarget` serves every device, so images can
+be published (e.g. GitHub Releases) and shipped by OTA. The device obtains its key at
+runtime and keeps it in NVS, namespace `phasmida_id` (survives OTA, cleared by
+`factory-reset`).
+
+Provisioning flow:
+
+1. The Wi-Fi setup portal (AP `Phasmida-Setup-XXXX`, password `phasmida123`,
+   `http://192.168.4.1`) has a **Pairing code** field next to SSID/password. It opens
+   when Wi-Fi is not configured, when there is no key in NVS (for 10 min, then the
+   device runs locally and retries on the next boot), or on request (see §3.2).
+   With Wi-Fi already saved the SSID may be left empty and only the code entered.
+2. After Wi-Fi and NTP are up, the device calls the backend over HTTPS (server
+   certificate validated against `include/ota_trust.h`, same as OTA downloads):
+
+```http
+POST https://api.phasmida.eu/devices/enroll
+Content-Type: application/json
+
+{ "mac": "aabbccddeeff", "pairingCode": "AB3DEFGH", "fwTarget": "core_s3", "fwVersion": "1.2.0" }
+```
+
+   `200` → `{ "deviceId", "apiKey", "mqttUsername", "boundNow" }`. The key is stored in
+   NVS and used as MQTT password; username stays the MAC slug. The first enrollment
+   binds the MAC (same rule as the first MQTT connect); re-enrolling from the same MAC
+   (e.g. after `factory-reset`) returns the same key.
+3. Errors (`{ "error": { "code", "message" } }`) and firmware reaction:
+
+| HTTP | `code` | Firmware |
+|------|--------|----------|
+| 400 | `INVALID_MAC`, `INVALID_PAIRING_CODE` | code dropped, "pairing failed" shown, user re-enters it in the portal |
+| 404 | `PAIRING_CODE_NOT_FOUND` | same |
+| 403 | `DEVICE_NOT_ACTIVE` | same |
+| 409 | `MAC_MISMATCH`, `MAC_IN_USE`, `NO_ACTIVE_API_KEY` | same |
+| 429 | rate limit (10 per IP per 10 min) | retries after `Retry-After` (default 10 min, at least 60 s) |
+| other / network / TLS | — | retries with backoff 30 s → 10 min |
+
+The pairing code is kept in NVS after a successful enrollment so the device can fetch
+a rotated key by itself (§3.2). The enroll URL is `PHASMIDA_ENROLL_URL`
+(`include/secrets.example.h`), default `https://api.phasmida.eu/devices/enroll`.
+
+Development fallback: a key in `include/secrets.local.h`
+(`PHASMIDA_CORE_S3_DEVICE_API_KEY` etc.) is used while NVS holds no key and is copied
+into NVS once the broker accepts it. A key in NVS always wins. Release/CI builds leave
+it empty.
+
+Device signalling (status LED = M5GO3 bottom bar on CoreS3, built-in LED on AtomS3;
+CoreS3 also shows a notice screen with a "setup portal" button):
+
+| State | LED |
+|-------|-----|
+| setup portal open | solid blue |
+| enrolling / retrying / rate-limited | blinking yellow |
+| no key, or pairing code rejected | blinking red |
+| broker refuses the stored key | blinking magenta |
+
+### 3.2 Rejected credentials
+
+When the broker refuses CONNECT with CONNACK 4/5 four times in a row, the firmware:
+
+- reports "device key refused" (LED magenta, CoreS3 notice screen),
+- tries one re-enrollment with the stored pairing code (picks up a rotated key; if the
+  backend returns the same key the problem is elsewhere, e.g. MAC binding or a revoked
+  device),
+- keeps the key but slows MQTT retries to one per 15 min instead of looping.
+
+The user re-enters the pairing code in the setup portal: CoreS3 via the notice
+screen button, AtomS3 by holding the button 5 s while the LED blinks red/magenta (in
+that state the hold keeps the saved Wi-Fi; otherwise it still means "Wi-Fi reset").
+A code entered while a key exists replaces the key after a successful enrollment;
+leaving the field empty keeps it.
+
+### 3.3 Migration from compiled-in keys
+
+Devices running firmware from before enrollment have their key only in the image.
+They need **one USB flash** of enrollment-capable firmware, then either:
+
+- the pairing code entered once in the setup portal, or
+- a development build with their key still in `secrets.local.h` (the key is copied to
+  NVS on the first accepted connect).
+
+An OTA of a keyless image onto a device running older firmware finds no key in NVS,
+never reaches the broker and rolls back to the old image after the 180 s confirmation
+window (the setup portal is skipped for unconfirmed OTA images for this reason).
 
 ---
 
@@ -231,7 +319,7 @@ Envelope notes:
 | `set-light` | yes | no |
 | `force-light-on` | yes | no |
 | `start-rgb-verification` | yes | no |
-| `factory-reset` | yes | no |
+| `factory-reset` (also clears the device key, §3.1) | yes | no |
 | `firmware-update` | yes, when built with a signing key | no |
 | `stream-stop` | no | yes |
 | `stream-start` | no | yes |
@@ -335,7 +423,8 @@ CONNECT parameters (implemented):
 Reconnect strategy in firmware:
 
 - exponential backoff with jitter
-- auth failures use delayed reconnect start
+- auth failures use delayed reconnect start; repeated refusals → §3.2
+- no CONNECT is attempted while the device has no key (§3.1)
 
 ---
 
@@ -380,7 +469,8 @@ Current target-specific duplicate handling:
 
 - Default firmware transport is plain TCP on port `1883`
 - TLS path on `8883` exists, but current implementation does not validate certificates
-- Device auth is username/password per device
+- Device auth is username/password per device; the key is enrolled at runtime over
+  HTTPS with certificate validation and kept in NVS, never in the image (§3.1)
 - mTLS is not implemented
 - `firmware-update` does not rely on MQTT security: every command carries an ECDSA
   signature over target, version, size and SHA-256 that the device checks against a
