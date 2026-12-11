@@ -67,6 +67,9 @@ constexpr uint32_t kOtaTaskStackBytes    = 12288;
 constexpr uint32_t kOtaProgressMinGapMs  = 2000;
 constexpr uint8_t  kOtaProgressStepPct   = 10;
 constexpr size_t   kOtaMaxUrlLength      = 256;
+// A new image must reach the MQTT broker within this window after boot or the
+// previous image is restored (spec §6).
+constexpr uint32_t kOtaConfirmWindowMs   = 180000;
 
 // Bootstrap defaults used only when values are missing in NVS.
 constexpr const char* kDefaultWifiSsid = "";

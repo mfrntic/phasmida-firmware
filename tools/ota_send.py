@@ -18,6 +18,10 @@ is already hosted.
 Size and SHA-256 are computed from --bin (default .pio/build/<target>/firmware.bin).
 The version comes from that build's fw_build_info.h unless --version is given.
 Same-version reinstalls (e.g. 1.0.0-dev -> 1.0.0-dev) need --force.
+
+The tool ends on the device's ota-result event: "success" from the new image
+once it has confirmed itself, "failed" before the reboot, or "rolled-back" from
+the old image when the new one did not reach MQTT within 180 s.
 """
 
 import argparse
@@ -167,7 +171,7 @@ def main() -> int:
 
     base = f"phasmida/{args.slug}"
     done = threading.Event()
-    state = {"accepted": False, "rebooting": False, "exit": 1}
+    state = {"accepted": False, "rebooting": False, "exit": 1, "online_at": None}
 
     try:
         client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -212,22 +216,35 @@ def main() -> int:
                 if details.get("phase") == "rebooting":
                     state["rebooting"] = True
             else:
-                print(f"RESULT {details.get('result')}: {json.dumps(details)}")
+                result = details.get("result")
+                print(f"RESULT {result}: {json.dumps(details)}")
+                state["exit"] = 0 if result == "success" else 1
                 done.set()
 
         elif topic == "status" and state["rebooting"] and body.get("state") == "online":
             running = body.get("fwVersion")
-            print(f"Device online again: fwVersion={running} fwBuild={body.get('fwBuild')}")
-            state["exit"] = 0 if running == version else 1
-            if running != version:
-                print("Device is not running the new version (rolled back?)")
-            done.set()
+            print(f"Device online: fwVersion={running} fwBuild={body.get('fwBuild')}")
+            if running == version:
+                # Images before phase 3 send no ota-result; fall back to the status.
+                state["online_at"] = state["online_at"] or time.time()
+            else:
+                print("Old image is running: waiting for the rolled-back result...")
 
     client.on_connect = on_connect
     client.on_message = on_message
     client.connect(args.host, args.port, keepalive=30)
     client.loop_start()
-    finished = done.wait(args.timeout)
+    deadline = time.time() + args.timeout
+    finished = False
+    while time.time() < deadline:
+        if done.wait(1.0):
+            finished = True
+            break
+        if state["online_at"] and time.time() - state["online_at"] > 30:
+            print("No ota-result within 30 s, but the new version is online: success")
+            state["exit"] = 0
+            finished = True
+            break
     client.loop_stop()
     client.disconnect()
     if not finished:

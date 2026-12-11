@@ -254,11 +254,34 @@ back even though it may be fine. This is intended — a device stays on a versio
 is known to reach the backend. The portal shows it as `rolled-back`; the operator can
 retry.
 
-Rollback support in the Arduino-ESP32 bootloader for each target must be confirmed on
-hardware during implementation (§11, acceptance test 4). If a target's precompiled
-bootloader does not have `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`, the fallback is an
-app-level boot counter in NVS that switches the boot partition back after 3 failed
-boots.
+The Arduino-ESP32 2.0.17 SDK used by all P1 targets is built with
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` and its core exposes the weak
+`verifyRollbackLater()` hook, so no custom bootloader is needed. This still has to be
+confirmed on hardware (§11, acceptance test 4). If a target turns out not to roll back,
+the fallback is an app-level boot counter in NVS that switches the boot partition back
+after 3 failed boots.
+
+Implementation (phase 3):
+
+- `verifyRollbackLater()` returns `true` (`OtaUpdater.cpp`).
+- Before rebooting into the new image the old image stores `cmdId`, versions, download
+  duration and the target slot label in NVS namespace `phasmida_ota` (kept across
+  `factory-reset`).
+- At boot `otaBootCheck()` compares the record's slot with the running partition:
+  same slot → new image runs, `success` is published after it confirms itself;
+  slot equals `esp_ota_get_last_invalid_partition()` → `rolled-back` (with
+  `runningVersion`); otherwise the record is stale (e.g. USB reflash) and dropped.
+- The record is cleared only after the result event was published.
+- While the image is unconfirmed, `firmware-update` is rejected with `pending_verify`.
+
+Known edge cases:
+
+- Any restart during the window — power cut, Wi-Fi reset from the screen, accessory
+  port change, provisioning portal that reboots — rolls back to the old image.
+- A Wi-Fi or broker outage longer than the window after an update rolls back a good
+  image; the operator retries.
+- Updating *from* a phase 2 image: it writes no record, so the new image sends no
+  `ota-result`; the backend sees the new `fwVersion` in `status`.
 
 ---
 
@@ -403,7 +426,7 @@ Run on every P1 target (and later on the camera):
 |---|---|---|
 | 1 | Build metadata: `fwTarget`, generated `fwVersion`/`fwBuild`, extended `status` (P1) — **done** (`tools/fw_version.py`, `include/fw_build.h`) | Backend knows what runs where |
 | 2 | `firmware-update` handler, HTTPS download, SHA-256, events, safe state (P1) — **done** (`OtaUpdater`, `tools/ota_send.py`) | Update by manual MQTT publish |
-| 3 | Rollback confirmation window, NVS result reporting (P1) | Safe against bad images |
+| 3 | Rollback confirmation window, NVS result reporting (P1) — **done** (`OtaBoot`, `serviceOtaBoot`) | Safe against bad images |
 | 4 | Signing in CI + verification on device, HTTPS cert validation, broker ACL | Safe against forged images |
 | 5 | Backend registry, rollouts, portal UI | Operators update from the portal |
 | 6 | Timer Camera F (§10) | Camera in the same flow |
@@ -436,8 +459,7 @@ Implementation notes (phase 2):
   bootable. Nothing is made bootable unless both checks pass.
 - `reboot`, `factory-reset`, Wi-Fi reset and accessory-port changes are refused while an
   update runs.
-- The `success` / `rolled-back` results need the NVS record from phase 3; until then the
-  backend sees success as the new `fwVersion` in `status` after the reboot. **Phase 4 must be complete before OTA is enabled on devices outside
+- `success` / `rolled-back` results come from phase 3 (§6). **Phase 4 must be complete before OTA is enabled on devices outside
 the lab.**
 
 ---

@@ -14,6 +14,7 @@
 #include <net/WifiManager.h>
 #include <net/MqttClient.h>
 #include <net/OtaUpdater.h>
+#include <esp_ota_ops.h>
 
 #include <sensors/SensorReading.h>
 #include <sensors/ProbeRegistry.h>
@@ -58,6 +59,13 @@ bool     g_ntpSyncLogged         = false;
 OtaState g_otaReportedState   = OtaState::Idle;
 uint8_t  g_otaReportedPct     = 0;
 uint32_t g_otaLastProgressAt  = 0;
+
+// OTA boot confirmation (spec §6) and the result of the previous update,
+// reported once MQTT is up (spec §5).
+bool        g_otaPendingVerify  = false;
+uint32_t    g_otaVerifyStartAt  = 0;
+OtaRecord   g_otaBootRecord;
+const char* g_otaBootResult     = nullptr;  // "success" / "rolled-back" to publish
 
 // Saved UI hooks (filled by the calling main.cpp)
 AppUiHooks g_hooks;
@@ -503,6 +511,11 @@ void handleFirmwareUpdateCommand(const String& cmdId, JsonVariantConst params) {
     publishCommandAck(cmdId, "rejected", "busy", "A firmware update is already in progress");
     return;
   }
+  if (g_otaPendingVerify) {
+    publishCommandAck(cmdId, "rejected", "pending_verify",
+                      "Running image is not confirmed yet");
+    return;
+  }
 
   String   target  = params["fwTarget"] | "";
   String   version = params["version"]  | "";
@@ -643,6 +656,17 @@ void serviceOta() {
       logf("OTA: image %s installed in %u ms, rebooting",
            g_ota.request().version.c_str(), static_cast<unsigned>(snap.durationMs));
       publishOtaProgress(snap, "rebooting");
+      // Lets the next boot tell which image runs and report the result.
+      {
+        const esp_partition_t* boot = esp_ota_get_boot_partition();
+        OtaRecord rec;
+        rec.cmdId       = g_ota.request().cmdId;
+        rec.fromVersion = AppConfig::kFwVersion;
+        rec.toVersion   = g_ota.request().version;
+        rec.slot        = boot ? boot->label : "";
+        rec.durationMs  = snap.durationMs;
+        OtaBoot::saveRecord(rec);
+      }
       // Actuators to a safe state; the heater resumes from its saved config
       // after boot like on any restart.
       g_heater.forceOff("ota-reboot");
@@ -656,6 +680,69 @@ void serviceOta() {
       }
       ESP.restart();
       return;
+    }
+  }
+}
+
+// At boot: is this a new, unconfirmed image, and is there an update result
+// to report from before the reboot?
+void otaBootCheck() {
+  String running = OtaBoot::runningSlot();
+  g_otaPendingVerify = OtaBoot::runningPendingVerify();
+  g_otaVerifyStartAt = millis();
+  if (g_otaPendingVerify) {
+    logf("OTA: new image in %s awaiting confirmation (%lu s to reach MQTT)",
+         running.c_str(), static_cast<unsigned long>(AppConfig::kOtaConfirmWindowMs / 1000));
+  }
+
+  if (!OtaBoot::loadRecord(g_otaBootRecord)) return;
+
+  if (g_otaBootRecord.slot == running) {
+    // The new image runs; success is reported once it is confirmed.
+    g_otaBootResult = "success";
+  } else if (OtaBoot::lastInvalidSlot() == g_otaBootRecord.slot) {
+    g_otaBootResult = "rolled-back";
+    logf("OTA: update to %s was rolled back", g_otaBootRecord.toVersion.c_str());
+  } else {
+    // E.g. reflashed over USB since: nothing to report.
+    logf("OTA: stale update record for %s dropped", g_otaBootRecord.slot.c_str());
+    OtaBoot::clearRecord();
+  }
+}
+
+// Confirms a new image once it reaches the broker, rolls it back when the
+// window ends, and publishes the previous update's result.
+void serviceOtaBoot() {
+  if (g_otaPendingVerify) {
+    if (g_mqtt.isConnected()) {
+      bool ok = OtaBoot::markRunningValid();
+      g_otaPendingVerify = false;
+      logf("OTA: image confirmed after %lu ms%s",
+           static_cast<unsigned long>(millis() - g_otaVerifyStartAt), ok ? "" : " (mark failed)");
+    } else if (millis() - g_otaVerifyStartAt >= AppConfig::kOtaConfirmWindowMs) {
+      logLine("OTA: no MQTT connection within the confirmation window, rolling back");
+      g_heater.forceOff("ota-rollback");
+      g_ledMgr.setRgbUnitOff();
+      g_ledMgr.setOff();
+      delay(100);
+      OtaBoot::rollbackAndReboot();
+    }
+    return;  // report the result only from a confirmed image
+  }
+
+  if (g_otaBootResult && g_mqtt.isConnected()) {
+    bool success = strcmp(g_otaBootResult, "success") == 0;
+    JsonDocument details;
+    details["cmdId"]       = g_otaBootRecord.cmdId;
+    details["result"]      = g_otaBootResult;
+    details["fromVersion"] = g_otaBootRecord.fromVersion;
+    details["toVersion"]   = g_otaBootRecord.toVersion;
+    details["durationMs"]  = g_otaBootRecord.durationMs;
+    if (!success) details["runningVersion"] = AppConfig::kFwVersion;
+    if (publishEvent("ota-result", success ? "info" : "error", g_otaBootResult,
+                     toJson(details).c_str())) {
+      OtaBoot::clearRecord();
+      g_otaBootResult = nullptr;
     }
   }
 }
@@ -1230,6 +1317,7 @@ void appBegin(const AppUiHooks& hooks) {
   uint32_t bootStep = 0;
   bootLog(bootStep, "Device starting");
   bootLog(bootStep, String("Firmware ") + AppConfig::kFwBuild + " (" + AppConfig::kFwTarget + ")");
+  otaBootCheck();
   bootLog(bootStep, "Initializing identity and MQTT topics");
   g_identity.init();
   bootLog(bootStep, "Identity and MQTT topics initialized");
@@ -1545,6 +1633,7 @@ void appUpdate() {
 
   serviceHeater();
   serviceOta();
+  serviceOtaBoot();
 
   g_ledMgr.service(g_mqtt.isConnected());
   if (g_ledMgr.consumeWatchdogTrip()) {

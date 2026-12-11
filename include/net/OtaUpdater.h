@@ -77,3 +77,39 @@ class OtaUpdater {
   uint32_t              _durationMs = 0;
   char                  _error[32]  = "";
 };
+
+// ── Boot confirmation and result reporting (spec §5, §6) ─────────────────────
+//
+// verifyRollbackLater() is overridden, so a freshly installed image boots in
+// ESP_OTA_IMG_PENDING_VERIFY. The app confirms it (markRunningValid) once it
+// reaches the backend, or calls rollbackAndReboot() when the confirmation
+// window ends. Any reset while pending also reverts (bootloader behaviour).
+//
+// Before rebooting into a new image the main loop saves an OtaRecord in NVS.
+// After the next boot it tells which image runs, so the result can be
+// reported: "success" by the new image, "rolled-back" by the old one.
+
+struct OtaRecord {
+  String   cmdId;
+  String   fromVersion;
+  String   toVersion;
+  String   slot;        // partition label the new image was written to
+  uint32_t durationMs = 0;
+};
+
+namespace OtaBoot {
+
+void saveRecord(const OtaRecord& rec);
+bool loadRecord(OtaRecord& rec);
+void clearRecord();
+
+// Label of the partition the running image was loaded from, e.g. "app1".
+String runningSlot();
+// Label of the last image the bootloader rejected/rolled back ("" if none).
+String lastInvalidSlot();
+
+bool runningPendingVerify();
+bool markRunningValid();
+void rollbackAndReboot();  // does not return
+
+}  // namespace OtaBoot

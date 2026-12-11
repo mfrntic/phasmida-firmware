@@ -5,6 +5,7 @@
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
+#include <Preferences.h>
 #include <memory>
 
 #include <app_config.h>
@@ -277,3 +278,76 @@ void OtaUpdater::_run() {
   _durationMs = millis() - _startedAt;
   _state      = OtaState::ReadyToReboot;
 }
+
+// ── Boot confirmation ──────────────────────────────────────────────────────────
+
+// The Arduino core confirms a PENDING_VERIFY image right at startup unless
+// this returns true; the app confirms it itself after reaching the backend.
+extern "C" bool verifyRollbackLater() { return true; }
+
+namespace OtaBoot {
+
+namespace {
+constexpr const char* kNvsNamespace = "phasmida_ota";  // survives factory-reset
+}
+
+void saveRecord(const OtaRecord& rec) {
+  Preferences p;
+  if (!p.begin(kNvsNamespace, false)) return;
+  p.putString("cmdId", rec.cmdId);
+  p.putString("from", rec.fromVersion);
+  p.putString("to", rec.toVersion);
+  p.putString("slot", rec.slot);
+  p.putULong("durMs", rec.durationMs);
+  p.end();
+}
+
+bool loadRecord(OtaRecord& rec) {
+  Preferences p;
+  if (!p.begin(kNvsNamespace, true)) return false;  // namespace absent
+  rec.slot = p.getString("slot", "");
+  bool ok = !rec.slot.isEmpty();
+  if (ok) {
+    rec.cmdId       = p.getString("cmdId", "");
+    rec.fromVersion = p.getString("from", "");
+    rec.toVersion   = p.getString("to", "");
+    rec.durationMs  = p.getULong("durMs", 0);
+  }
+  p.end();
+  return ok;
+}
+
+void clearRecord() {
+  Preferences p;
+  if (!p.begin(kNvsNamespace, false)) return;
+  p.clear();
+  p.end();
+}
+
+String runningSlot() {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  return running ? String(running->label) : String();
+}
+
+String lastInvalidSlot() {
+  const esp_partition_t* invalid = esp_ota_get_last_invalid_partition();
+  return invalid ? String(invalid->label) : String();
+}
+
+bool runningPendingVerify() {
+  esp_ota_img_states_t state;
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  return running && esp_ota_get_state_partition(running, &state) == ESP_OK &&
+         state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+bool markRunningValid() {
+  return esp_ota_mark_app_valid_cancel_rollback() == ESP_OK;
+}
+
+void rollbackAndReboot() {
+  esp_ota_mark_app_invalid_rollback_and_reboot();
+  ESP.restart();  // only reached if no other valid image exists
+}
+
+}  // namespace OtaBoot
