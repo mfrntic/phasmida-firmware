@@ -52,10 +52,41 @@ void WifiManager::startConnect(const String& ssid, const String& password) {
   WiFi.begin(ssid.c_str(), password.c_str());
 }
 
+namespace {
+
+String htmlEscape(const String& in) {
+  String out;
+  out.reserve(in.length() + 8);
+  for (size_t i = 0; i < in.length(); ++i) {
+    char c = in.charAt(i);
+    switch (c) {
+      case '&':  out += "&amp;";  break;
+      case '<':  out += "&lt;";   break;
+      case '>':  out += "&gt;";   break;
+      case '"':  out += "&quot;"; break;
+      case '\'': out += "&#39;";  break;
+      default:   out += c;        break;
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
 bool WifiManager::startProvisioning(const String& apSsid, const String& apPassword, String& outSsid, String& outPassword,
                                     uint32_t portalTimeoutSec) {
-  outSsid = "";
-  outPassword = "";
+  ProvisioningOptions options;
+  options.portalTimeoutSec = portalTimeoutSec;
+  ProvisioningResult result;
+  runSetupPortal(apSsid, apPassword, options, result);
+  outSsid     = result.ssid;
+  outPassword = result.password;
+  return !outSsid.isEmpty();
+}
+
+bool WifiManager::runSetupPortal(const String& apSsid, const String& apPassword,
+                                 const ProvisioningOptions& options, ProvisioningResult& result) {
+  result = ProvisioningResult{};
 
   WiFi.persistent(false);
   WiFi.setSleep(false);
@@ -66,7 +97,7 @@ bool WifiManager::startProvisioning(const String& apSsid, const String& apPasswo
   wm.setConfigPortalBlocking(true);
   wm.setBreakAfterConfig(true);
   wm.setConnectTimeout(AppConfig::kWifiConnectTimeoutMs / 1000);
-  wm.setConfigPortalTimeout(portalTimeoutSec);
+  wm.setConfigPortalTimeout(options.portalTimeoutSec);
   wm.setWebServerCallback([&wm]() {
     if (wm.server) {
       wm.server->on("/", HTTP_GET, [&wm]() {
@@ -75,17 +106,48 @@ bool WifiManager::startProvisioning(const String& apSsid, const String& apPasswo
       });
     }
   });
+  // Fires on every submit of the /wifi form, also when the SSID was left
+  // empty (pairing code only) or the new network could not be joined.
+  bool saved = false;
+  wm.setSaveConfigCallback([&saved]() { saved = true; });
 
-  bool configured = apPassword.isEmpty()
-    ? wm.startConfigPortal(apSsid.c_str())
-    : wm.startConfigPortal(apSsid.c_str(), apPassword.c_str());
-  if (!configured) {
-    return false;
+  // Parameters keep pointers to these buffers: they must outlive the portal.
+  String noticeHtml;
+  if (!options.notice.isEmpty()) {
+    noticeHtml = "<p style='border:1px solid #c60;padding:6px;border-radius:4px'>" +
+                 htmlEscape(options.notice) + "</p>";
+  }
+  String hintHtml;
+  if (options.askPairingCode) {
+    hintHtml = "<small>" + htmlEscape(options.pairingHint.isEmpty()
+                 ? String("8 characters, shown for this device in the Phasmida portal.")
+                 : options.pairingHint) + "</small>";
+  }
+  WiFiManagerParameter noticeParam(noticeHtml.c_str());
+  WiFiManagerParameter pairingParam("pairing_code", "Pairing code", "", 16,
+                                    "autocapitalize='characters' autocorrect='off' "
+                                    "autocomplete='off' placeholder='AB3DEFGH'");
+  WiFiManagerParameter hintParam(hintHtml.c_str());
+  if (!noticeHtml.isEmpty()) wm.addParameter(&noticeParam);
+  if (options.askPairingCode) {
+    wm.addParameter(&pairingParam);
+    wm.addParameter(&hintParam);
   }
 
-  outSsid = wm.getWiFiSSID();
-  outPassword = wm.getWiFiPass();
-  return !outSsid.isEmpty();
+  bool connected = apPassword.isEmpty()
+    ? wm.startConfigPortal(apSsid.c_str())
+    : wm.startConfigPortal(apSsid.c_str(), apPassword.c_str());
+
+  result.saved = saved || connected;
+  if (options.askPairingCode) {
+    result.pairingCode = String(pairingParam.getValue());
+    result.pairingCode.trim();
+  }
+  if (connected) {
+    result.ssid     = wm.getWiFiSSID();
+    result.password = wm.getWiFiPass();
+  }
+  return result.saved;
 }
 
 bool WifiManager::isConnected() const {

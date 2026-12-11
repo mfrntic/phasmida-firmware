@@ -112,6 +112,19 @@ bool MqttClient::subscribe(const String& topic, uint8_t qos) {
   return _client.subscribe(topic.c_str(), qos);
 }
 
+void MqttClient::setPassword(const String& password) {
+  _cfg.password = password;
+}
+
+void MqttClient::setMinReconnectDelay(uint32_t ms) {
+  _minReconnectDelayMs = ms;
+}
+
+void MqttClient::reconnectSoon() {
+  _reconnectDelayMs = AppConfig::kMqttReconnectBaseDelayMs;
+  _nextReconnectAt  = millis();
+}
+
 void MqttClient::onMessage(MessageCallback cb) {
   _onMessage = cb;
 }
@@ -132,6 +145,7 @@ void MqttClient::_scheduleReconnect(bool authFailure) {
     _reconnectDelayMs = max(_reconnectDelayMs, AppConfig::kMqttAuthFailureInitialDelayMs);
   }
   uint32_t nextDelay = _addJitter(_reconnectDelayMs);
+  if (nextDelay < _minReconnectDelayMs) nextDelay = _minReconnectDelayMs;
   _nextReconnectAt   = millis() + nextDelay;
   _reconnectDelayMs  = min(_reconnectDelayMs * 2U, AppConfig::kMqttReconnectMaxDelayMs);
   if (_onStatusChange) {

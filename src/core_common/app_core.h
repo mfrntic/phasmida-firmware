@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <functional>
 #include <AccessoryPort.h>
+#include <DeviceSetup.h>  // DeviceSetupState, deviceSetupNeedsUser()
 
 // AppUiHooks — optional callbacks that the headful main.cpp fills in.
 // Headless targets pass a default-constructed (empty) AppUiHooks{}.
@@ -39,6 +40,9 @@ struct AppUiHooks {
   // Parameters: dryMv, wetMv
   std::function<void(uint16_t, uint16_t)> onSoilCalibrationChanged;
 
+  // Device setup state changed. detail is a short human-readable sentence.
+  std::function<void(DeviceSetupState, const String&)> onSetupStateChange;
+
   // When the saved WiFi network is unreachable at boot, open the provisioning
   // portal for kProvisioningFallbackPortalSec. Headless boards need this as
   // their only way back into provisioning; targets with an on-screen WiFi
@@ -63,6 +67,11 @@ class ConfigStore&   appGetConfigStore();
 // Clears saved WiFi credentials and reboots into provisioning mode.
 // `source` is only used for logging (e.g. "button", "settings screen").
 void appRequestWifiReset(const char* source);
+
+// Keeps the saved WiFi and reboots into the setup portal (pairing code field,
+// optional new network). Used to (re)enter the pairing code.
+void appRequestSetupPortal(const char* source);
+DeviceSetupState appGetSetupState();
 
 // Shared RGB/relay port (AppConfig::kHasAccessoryPort targets only).
 AccessoryPortUse appGetAccessoryPortUse();
