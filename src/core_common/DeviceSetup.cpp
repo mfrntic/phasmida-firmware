@@ -186,6 +186,15 @@ bool DeviceSetup::openPortal(uint32_t timeoutSec, const String& reason, String* 
   _log("Setup portal: join Wi-Fi '%s' (password '%s'), then open http://192.168.4.1%s",
        _d.apName.c_str(), AppConfig::kProvisioningApPassword, closes.c_str());
 
+  // The code is checked while the portal is still open, so the person at the
+  // form sees the answer (http://192.168.4.1/pairing).
+  opts.verifyPairing = [this](const String& typed) { return _checkPairingInPortal(typed); };
+  if (_d.config->hasWifiCredentials()) {
+    RuntimeConfig saved = _d.config->load();
+    opts.savedSsid     = saved.wifiSsid;
+    opts.savedPassword = saved.wifiPassword;
+  }
+
   ProvisioningResult r;
   _d.wifi->runSetupPortal(_d.apName, AppConfig::kProvisioningApPassword, opts, r);
 
@@ -196,16 +205,13 @@ bool DeviceSetup::openPortal(uint32_t timeoutSec, const String& reason, String* 
     if (newSsid) *newSsid = r.ssid;
     if (newPassword) *newPassword = r.password;
   }
-  if (!r.pairingCode.isEmpty()) {
+  if (r.pairingHandled) {
+    // _checkPairingInPortal already stored the key, kept the code for a
+    // retry, or recorded why the server refused it.
+  } else if (!r.pairingCode.isEmpty()) {
     String code;
     if (DeviceCredentials::normalizePairingCode(r.pairingCode, code)) {
-      _creds.setPendingPairingCode(code);
-      _creds.setLastEnrollError("");
-      _pairingCode     = code;
-      _pairingPending  = true;
-      _enrollNextAt    = millis();
-      _enrollBackoffMs = AppConfig::kEnrollRetryBaseMs;
-      _log("Setup portal: pairing code %s saved", maskedCode(code).c_str());
+      _storePendingCode(code);
     } else {
       _creds.setLastEnrollError("INVALID_PAIRING_CODE");
       _log("Setup portal: pairing code has an invalid format, ignored");
@@ -215,6 +221,87 @@ bool DeviceSetup::openPortal(uint32_t timeoutSec, const String& reason, String* 
   }
   _refreshState();
   return joined;
+}
+
+void DeviceSetup::_storePendingCode(const String& code) {
+  _creds.setPendingPairingCode(code);
+  _creds.setLastEnrollError("");
+  _pairingCode     = code;
+  _pairingPending  = true;
+  _enrollNextAt    = millis();
+  _enrollBackoffMs = AppConfig::kEnrollRetryBaseMs;
+  _log("Setup portal: pairing code %s saved", maskedCode(code).c_str());
+}
+
+// Called by the setup portal once the station is on Wi-Fi: exchanges the code
+// right away so the portal can show the answer. Whatever cannot be confirmed
+// now is left to service() (the code stays pending).
+PairingCheck DeviceSetup::_checkPairingInPortal(const String& typed) {
+  PairingCheck out;
+  String code;
+  if (!DeviceCredentials::normalizePairingCode(typed, code)) {
+    _creds.setLastEnrollError("INVALID_PAIRING_CODE");
+    out.outcome = PairingCheck::Outcome::Rejected;
+    out.message = enrollErrorText("INVALID_PAIRING_CODE");
+    return out;
+  }
+  _storePendingCode(code);
+
+  const bool https = String(AppConfig::kEnrollUrl).startsWith("https://");
+  if (https && !_d.time->isSynced()) {
+    // Certificate validation needs the clock. begin() is safe to repeat.
+    _d.time->begin();
+    _d.time->sync(AppConfig::kNtpSyncTimeoutMs);
+  }
+  if (https && !_d.time->isSynced()) {
+    out.outcome = PairingCheck::Outcome::Unreachable;
+    out.message = "The code is saved, but the device could not get the time from the internet yet. "
+                  "It keeps trying; the LED turns off once it is paired.";
+    return out;
+  }
+
+  _log("Enroll (setup portal): POST %s (mac=%s, code=%s)", AppConfig::kEnrollUrl,
+       _d.identity->macSlug().c_str(), maskedCode(code).c_str());
+  EnrollResult r = DeviceEnroll::enroll(AppConfig::kEnrollUrl, _d.identity->macSlug(), code,
+                                        AppConfig::kFwTarget, AppConfig::kFwVersion,
+                                        OtaConfig::kAllowHttp, AppConfig::kEnrollHttpTimeoutMs);
+  _log("Enroll (setup portal): HTTP %d %s %s", r.httpStatus, r.errorCode.c_str(), r.message.c_str());
+
+  switch (r.kind) {
+    case EnrollResult::Kind::Ok:
+      _creds.setApiKey(r.apiKey);
+      _creds.markPairingDone();
+      _creds.setLastEnrollError("");
+      _pairingPending        = false;
+      _reenrollAfterAuthFail = false;
+      _applyApiKey(r.apiKey);
+      _log("Enroll: OK, deviceId=%s boundNow=%s", r.deviceId.c_str(), r.boundNow ? "true" : "false");
+      _d.led->applyCommand("solid", "green", 0);  // until the portal closes
+      out.outcome = PairingCheck::Outcome::Paired;
+      out.message = "This device is paired with your Phasmida account (MAC " + _d.identity->macSlug() +
+                    "). It connects in a moment and then shows up as online in the portal.";
+      return out;
+    case EnrollResult::Kind::Rejected:
+      _creds.setLastEnrollError(r.errorCode);
+      _creds.forgetPairingCode();
+      _pairingCode    = "";
+      _pairingPending = false;
+      out.outcome = PairingCheck::Outcome::Rejected;
+      out.message = enrollErrorText(r.errorCode);
+      return out;
+    case EnrollResult::Kind::RateLimited:
+      _enrollNextAt = millis() + (r.retryAfterSec ? r.retryAfterSec * 1000UL : AppConfig::kEnrollRateLimitDefaultMs);
+      out.outcome = PairingCheck::Outcome::Unreachable;
+      out.message = "The code is saved, but there were too many pairing attempts. "
+                    "The device tries again later; the LED turns off once it is paired.";
+      return out;
+    case EnrollResult::Kind::Transient:
+      break;
+  }
+  out.outcome = PairingCheck::Outcome::Unreachable;
+  out.message = "The code is saved, but the Phasmida server could not be reached (" + r.errorCode +
+                "). The device keeps trying; the LED turns off once it is paired.";
+  return out;
 }
 
 bool DeviceSetup::enrollWanted() const {

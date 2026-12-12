@@ -70,6 +70,9 @@ constexpr uint32_t kEnrollRateLimitMinMs     = 60000;
 // Setup portal opened at boot when Wi-Fi is saved but there is no API key (or
 // on request): closes after this long so local control (thermostat) resumes.
 constexpr uint32_t kSetupPortalSec           = 600;
+// How long the setup AP stays up after a final pairing answer, so the
+// portal's /pairing page can show it.
+constexpr uint32_t kSetupPortalResultHoldMs  = 20000;
 // Broker refused the credentials (CONNACK 4/5) this many times in a row: the
 // device reports "key rejected", tries one re-enrollment with the stored
 // pairing code and slows MQTT retries down to kMqttAuthRejectedRetryMs.

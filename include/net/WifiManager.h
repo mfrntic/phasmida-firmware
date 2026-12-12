@@ -2,6 +2,18 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <functional>
+
+// Outcome of checking a pairing code while the setup portal is still open.
+struct PairingCheck {
+  enum class Outcome : uint8_t {
+    Paired,       // the device has its key
+    Rejected,     // the server refused the code: the user can fix it and resubmit
+    Unreachable,  // no answer (network, clock, server): the code is kept and retried later
+  };
+  Outcome outcome = Outcome::Unreachable;
+  String  message;                // plain text shown on the portal's /pairing page
+};
 
 // Options for the setup (captive) portal.
 struct ProvisioningOptions {
@@ -11,6 +23,13 @@ struct ProvisioningOptions {
   // portal opened or why the last enrollment failed.
   String   notice;
   String   pairingHint;           // shown under the pairing-code field
+  // When set, a submitted pairing code is checked before the portal closes:
+  // the AP stays up, the station joins Wi-Fi (the network just entered, or
+  // savedSsid), this is called with the code as typed, and the result is shown
+  // at /pairing. On Rejected the portal stays open for another try.
+  std::function<PairingCheck(const String& code)> verifyPairing;
+  String   savedSsid;
+  String   savedPassword;
 };
 
 struct ProvisioningResult {
@@ -18,6 +37,7 @@ struct ProvisioningResult {
   String ssid;                    // non-empty only when a network was joined
   String password;
   String pairingCode;             // raw text as typed (may be empty)
+  bool   pairingHandled = false;  // verifyPairing ran: it has stored (or refused) the code
 };
 
 class WifiManager {
@@ -37,4 +57,8 @@ public:
   bool isConnected() const;
 
   static const char* statusToText(int status);
+
+private:
+  bool _runPairingPortal(const String& apSsid, const String& apPassword,
+                         const ProvisioningOptions& options, ProvisioningResult& result);
 };

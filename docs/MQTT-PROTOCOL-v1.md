@@ -82,7 +82,15 @@ Provisioning flow:
    when Wi-Fi is not configured, when there is no key in NVS (for 10 min, then the
    device runs locally and retries on the next boot), or on request (see §3.2).
    With Wi-Fi already saved the SSID may be left empty and only the code entered.
-2. After Wi-Fi and NTP are up, the device calls the backend over HTTPS (server
+   The pairing code comes with the device's API key: creating a key in the portal
+   (API keys page) also creates its device record and shows the code next to the key.
+2. The code is checked while the portal is still open: the AP stays up, the station
+   joins Wi-Fi (the network just entered, or the saved one), syncs the clock and
+   enrolls right away. After saving, the browser moves to `http://192.168.4.1/pairing`,
+   which shows *Paired* (LED solid green; the AP closes ~20 s later), *Pairing code
+   refused* with the reason (the form stays open for a corrected code), *Wi-Fi
+   connection failed*, or *Saved, not confirmed yet* when the server could not be
+   reached (the code is kept and retried as below). The device calls the backend over HTTPS (server
    certificate validated against `include/ota_trust.h`, same as OTA downloads):
 
 ```http
@@ -122,6 +130,7 @@ CoreS3 also shows a notice screen with a "setup portal" button):
 | State | LED |
 |-------|-----|
 | setup portal open | solid blue |
+| just paired in the setup portal | solid green (until the portal closes) |
 | enrolling / retrying / rate-limited | blinking yellow |
 | no key, or pairing code rejected | blinking red |
 | broker refuses the stored key | blinking magenta |

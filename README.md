@@ -116,7 +116,8 @@ Copy-Item include\secrets.example.h include\secrets.local.h
 3. Edit `include\secrets.local.h` for private values (never commit this file). CoreS3 /
    AtomS3 need no API key in the build: on first boot the Wi-Fi setup portal
    (`Phasmida-Setup-XXXX`, password `phasmida123`) asks for Wi-Fi and the device's
-   **pairing code**, and the device enrolls itself (see
+   **pairing code** (shown next to the device's key on the portal's API keys page),
+   enrolls right away and shows the result at `http://192.168.4.1/pairing` (see
    [`docs/MQTT-PROTOCOL-v1.md`](docs/MQTT-PROTOCOL-v1.md) §3.1). The key macros remain
    as a development fallback and for the Timer Camera:
 

@@ -4,6 +4,8 @@
 #include <functional>
 #include <DeviceCredentials.h>
 
+struct PairingCheck;
+
 class ConfigStore;
 class DeviceIdentity;
 class LedManager;
@@ -89,6 +91,8 @@ private:
   void _applyLed(DeviceSetupState state);
   void _refreshState();
   void _applyApiKey(const String& key);
+  void _storePendingCode(const String& code);
+  PairingCheck _checkPairingInPortal(const String& typed);
 
   Deps              _d;
   DeviceCredentials _creds;
