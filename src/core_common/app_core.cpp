@@ -1292,6 +1292,7 @@ void appBegin(const AppUiHooks& hooks) {
   bootLog(bootStep, "RGB verification manager initialized");
 
   logLine("========== BOOT COMPLETE ==========");
+  logLine(String("firmware ") + AppConfig::kFwTarget + " " + AppConfig::kFwBuild);
   logLine("boot sequence completed");
   bootLog(bootStep, "Boot sequence completed");
 
