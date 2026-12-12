@@ -372,8 +372,22 @@ Table `firmware_releases`:
 | `notes` | changelog |
 | `created_at`, `revoked` | revoked releases cannot be sent |
 
-Releases are produced by CI on a git tag: build every environment, sign, upload to
-storage, register. Manual upload in the portal is possible for `dev` only.
+Images are hosted by the API itself: Firmware → Add release → Upload .bin sends the
+image to `POST /admin/firmware/releases/upload`. The API computes size and SHA-256,
+checks the signature, stores the image in MongoDB (GridFS bucket `firmware_images`) and
+serves it publicly at `https://api.phasmida.eu/firmware/images/<id>/<target>-<version>.bin`
+(plain GET with `Content-Length`; a revoked release returns 410). That origin uses a
+Let's Encrypt certificate, so the ISRG Root X1 the firmware trusts (`include/ota_trust.h`)
+covers it. An image hosted elsewhere can still be registered by URL.
+
+Release procedure (manual today, the same steps a CI job on a git tag would run):
+
+1. Tag the commit (`v1.1.0`, or `camera-v1.1.0` for the camera) and build with empty
+   device API keys in `secrets.local.h` and without `PHASMIDA_OTA_DEV`.
+2. `python tools/ota_sign.py sign --key <private key> --target <env> --version 1.1.0
+   --bin .pio/build/<env>/firmware.bin --json` on the machine that holds the key.
+3. Portal → Firmware → Add release → Upload .bin: target, version, the `.bin`, the
+   signature; then Roll out.
 
 ### Rollout
 
@@ -512,9 +526,9 @@ To be merged into `MQTT-PROTOCOL-v1.md` (non-breaking, stays v1):
 
 ## 14. Open questions
 
-- Firmware storage host: `fw.phasmida.eu` on the existing backend, or object storage
-  (S3/R2) with a CDN? Affects which root CA to pin.
-- Signed URLs with expiry, or public URLs (images are signed anyway)?
+- ~~Firmware storage host~~: decided, the API hosts uploaded images (§9), public URLs
+  (images are signed anyway). Object storage with a CDN would need its root CA added to
+  `include/ota_trust.h` first.
 - Should a device ever update on its own (periodic check against a channel), or only on
   portal command? This spec covers command-only.
 - Confirmation criterion: is "MQTT connected" enough, or should the new image also
