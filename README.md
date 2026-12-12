@@ -134,6 +134,17 @@ Copy-Item include\secrets.example.h include\secrets.local.h
 
 4. Build firmware.
 
+## Releasing an OTA image
+
+1. Empty the device API keys in `include\secrets.local.h`, commit, and tag the commit
+   (`v1.1.0`; `camera-v1.1.0` for the camera).
+2. `pio run -e core_s3` (no `PHASMIDA_OTA_DEV`). With the signing key at
+   `%USERPROFILE%\.phasmida\ota_signing_key.pem` (or `OTA_SIGNING_KEY_FILE`), the build
+   prints `OTA release: signed ...` and writes `.pio\build\core_s3\firmware.ota.json`.
+   Any other build prints why it was not signed.
+3. Portal -> Firmware -> Add release -> Upload .bin: `firmware.bin` + `firmware.ota.json`,
+   then Roll out. Details: `docs/spec-ota-firmware-update.md` §9.
+
 ## First-time setup checklist
 
 1. Verify `platformio.ini` COM ports for your machine.

@@ -384,10 +384,16 @@ Release procedure (manual today, the same steps a CI job on a git tag would run)
 
 1. Tag the commit (`v1.1.0`, or `camera-v1.1.0` for the camera) and build with empty
    device API keys in `secrets.local.h` and without `PHASMIDA_OTA_DEV`.
-2. `python tools/ota_sign.py sign --key <private key> --target <env> --version 1.1.0
-   --bin .pio/build/<env>/firmware.bin --json` on the machine that holds the key.
-3. Portal → Firmware → Add release → Upload .bin: target, version, the `.bin`, the
-   signature; then Roll out.
+2. The build signs itself: `tools/ota_release.py` (post-build script) writes
+   `.pio/build/<env>/firmware.ota.json` (`fwTarget`, `version`, `size`, `sha256`,
+   `signature`) when the version is a clean release tag, `PHASMIDA_OTA_DEV` is off, no
+   device API key from `secrets.local.h` is in the image, and a private key is found
+   (`OTA_SIGNING_KEY_FILE`, `OTA_SIGNING_KEY` PEM text, or
+   `%USERPROFILE%/.phasmida/ota_signing_key.pem`). Otherwise it prints why it did not
+   sign and leaves no JSON. Manual signing still works with `tools/ota_sign.py sign`.
+3. Portal → Firmware → Add release → Upload .bin: choose `firmware.bin` and
+   `firmware.ota.json` (fills target, version and signature, and checks size and SHA-256
+   against the chosen image); then Roll out.
 
 ### Rollout
 
